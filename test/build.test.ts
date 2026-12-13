@@ -6,7 +6,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { build, openProject, type Thread } from '../server/store.ts'
 import { buildNote, edited } from '../server/threads.ts'
-import { buildDir, tryBuild } from '../server/latex.ts'
+import { buildDir, scheduleBuild, tryBuild } from '../server/latex.ts'
 
 test('buildNote: names the build files and says how the build went', () => {
   assert.equal(buildNote(null, null, null, null), '')
@@ -72,4 +72,40 @@ test('edited: the LaTeX files as they read with the edits that fit', () => {
   })
   assert.deepEqual([...files], [['a.tex', 'One 2 3.\n']])
   fs.rmSync(root, { recursive: true, force: true })
+})
+
+// needs the package the precompiled preamble is made with
+const hasFormat = hasTex && spawnSync('kpsewhich', ['mylatexformat.ltx']).status === 0
+
+test('tryBuild: with a proven preamble format, builds only the edited chapters', { skip: !hasFormat }, async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'redline-test-')))
+  const main = '\\documentclass{article}\n\\begin{document}\n\\include{ch/a}\n\\include{ch/b}\n\\end{document}\n'
+  fs.mkdirSync(path.join(root, 'ch'))
+  fs.writeFileSync(path.join(root, 'main.tex'), main)
+  fs.writeFileSync(path.join(root, 'ch/a.tex'), 'A.\n')
+  fs.writeFileSync(path.join(root, 'ch/b.tex'), 'B.\n')
+  openProject(root)
+  try {
+    // the preview's own build makes the format and proves it
+    build.status = 'idle'
+    scheduleBuild()
+    while (build.status === 'idle' || build.status === 'building') await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(build.status, 'ok')
+    // b breaks on disk; no preview build follows in a test, so the format stays proven
+    fs.writeFileSync(path.join(root, 'ch/b.tex'), 'B \\brokenonb.\n')
+
+    // an edit to a alone: b is not built, so its error does not show
+    assert.deepEqual(await tryBuild(new Map([['ch/a.tex', 'A changed.\n']]), 't'), [])
+    const inA = await tryBuild(new Map([['ch/a.tex', 'A \\brokenona.\n']]), 't')
+    assert.deepEqual(inA?.map((error) => error.file), ['ch/a.tex'])
+    // an edit outside the chapters is not narrowed: the whole document, b included
+    const inBody = await tryBuild(new Map([['main.tex', main.replace('\\include{ch/a}', 'Text.\n\\include{ch/a}')]]), 't')
+    assert.deepEqual(inBody?.map((error) => error.file), ['ch/b.tex'])
+    // an edit to the preamble is not in the format: a plain build, which reads the preamble anew
+    const inPreamble = await tryBuild(new Map([['main.tex', main.replace('\\begin{document}', '\\usepackage{nosuchpackage}\n\\begin{document}')]]), 't')
+    assert.ok(inPreamble?.some((error) => error.file === 'main.tex' && /nosuchpackage/.test(error.message)))
+  } finally {
+    for (const dir of fs.readdirSync(path.dirname(buildDir()))) if (dir.startsWith(path.basename(buildDir()))) fs.rmSync(path.join(path.dirname(buildDir()), dir), { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

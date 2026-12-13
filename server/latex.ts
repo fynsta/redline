@@ -59,6 +59,17 @@ const run = (command: string, args: string[], cwd: string, timeout = 30000, env:
     execFile(command, args, { cwd, timeout, maxBuffer: 64 << 20, env: { ...process.env, ...env } }, (error, stdout, stderr) => resolve({ ok: !error, out: stdout + stderr })),
   )
 
+/** What a format is built from: the root's text before \begin{document}, and how the format is set up. */
+const preambleHash = (preamble: string) => createHash('sha1').update(FORMAT_SETUP + preamble).digest('hex')
+/** The files a TeX run read, from its .fls record. */
+const inputsOf = (fls: string, cwd: string) => [...fs.readFileSync(fls, 'utf8').matchAll(/^INPUT (.+)$/gm)].map((m) => path.resolve(cwd, m[1]))
+/**
+ * What the format reads at \begin{document} to build only the chapters `args`. \includeonly itself: the kernel compares
+ * file names in a form only it produces. biblatex's bibliography is not printed: that is a third of a pass, and the
+ * citations in the text do not need it.
+ */
+const onlyChapters = (args: string[]) => `\\includeonly{${args.join(',')}}\n\\ifdefined\\printbibliography\\renewcommand\\printbibliography[1][]{}\\fi\n`
+
 /** Preambles whose format failed where a plain build worked, by hash. */
 const unusablePreambles = new Set<string>()
 /** Hash of the preamble whose format has produced a PDF. */
@@ -71,7 +82,7 @@ let provenPreamble = ''
 async function preambleFormat(root: string, cwd: string, out: string): Promise<{ dir: string; name: string; hash: string } | null> {
   const [preamble, body] = fs.readFileSync(abs(root), 'utf8').split('\\begin{document}')
   if (body === undefined) return null
-  const hash = createHash('sha1').update(FORMAT_SETUP + preamble).digest('hex')
+  const hash = preambleHash(preamble)
   if (unusablePreambles.has(hash)) return null
   const dir = path.join(out, 'preamble')
   const name = path.basename(root, '.tex')
@@ -79,7 +90,7 @@ async function preambleFormat(root: string, cwd: string, out: string): Promise<{
   const builtFor = fs.existsSync(`${format}.hash`) ? fs.readFileSync(`${format}.hash`, 'utf8') : ''
   const builtAt = builtFor === hash && fs.existsSync(`${format}.fmt`) ? fs.statSync(`${format}.fmt`).mtimeMs : 0
   // every file the format read, packages included; the root itself is covered by the hash
-  const loaded = builtAt ? [...fs.readFileSync(`${format}.fls`, 'utf8').matchAll(/^INPUT (.+)$/gm)].map((m) => path.resolve(cwd, m[1])) : []
+  const loaded = builtAt ? inputsOf(`${format}.fls`, cwd) : []
   const fresh = builtAt && loaded.every((file) => file === abs(root) || !fs.existsSync(file) || fs.statSync(file).mtimeMs <= builtAt)
   if (!fresh) {
     fs.mkdirSync(dir, { recursive: true })
@@ -123,10 +134,13 @@ const carried = (out: string) =>
 
 /** The `file:line: message` errors in a build's output. A file read from `copies` is named as the project file it stands for. */
 function errorsIn(log: string, cwd: string, copies?: string) {
-  return [...log.matchAll(/^(\.?\/?[^\n:]+\.\w+):(\d+): (.+)$/gm)].map((m) => {
+  // not the line that only says the run was fatal
+  return [...log.matchAll(/^(\.?\/?[^\n:]+\.\w+):(\d+): (?! ==>)(.+)$/gm)].map((m) => {
     const file = path.resolve(cwd, m[1])
     const stands = copies && file.startsWith(copies + path.sep) ? path.join(cwd, path.relative(copies, file)) : file
-    return { file: path.relative(project.root, stands), line: Number(m[2]), message: m[3] }
+    // over a missing file TeX stops with a bare "Emergency stop."; the "! ..." line before it says which file
+    const message = m[3] === 'Emergency stop.' ? (log.slice(0, m.index).match(/^! (.+)$/gm)?.at(-1)?.slice(2) ?? m[3]) : m[3]
+    return { file: path.relative(project.root, stands), line: Number(m[2]), message }
   })
 }
 
@@ -154,18 +168,40 @@ export async function tryBuild(files: Map<string, string>, id: string): Promise<
       fs.writeFileSync(copy.to, copy.text)
     }
     const hasRc = ['latexmkrc', '.latexmkrc'].some((name) => fs.existsSync(path.join(cwd, name)))
-    // shortcut: a plain build of the whole document; use the precompiled preamble and \includeonly if it proves too slow
-    const args = [...(hasRc ? [] : ['-pdf']), '-interaction=nonstopmode', '-file-line-error', '-bibtex-', `-outdir=${out}`, path.basename(root)]
-    // TeX breaks its output lines at 79 characters, which would cut the errors: the copies' paths are long
-    const { ok, out: log } = await run('latexmk', args, cwd, TRY_TIMEOUT_MS, { max_print_line: '10000' })
+    const name = path.basename(root, '.tex')
+    const formatDir = path.join(whole, 'preamble')
+    // The preview's format, once it has produced a PDF, and never rebuilt here. It holds the preamble as it was built:
+    // an edit to the preamble, or to a file the preamble loads, needs a build that reads them anew
+    const preamble = (files.get(root) ?? fs.readFileSync(abs(root), 'utf8')).split('\\begin{document}')[0]
+    const format =
+      !hasRc &&
+      state.settings.precompilePreamble &&
+      preambleHash(preamble) === provenPreamble &&
+      !inputsOf(path.join(formatDir, `${name}.fls`), cwd).some((file) => file !== abs(root) && copies.some((copy) => copy.from === file))
+    // TeX breaks its output lines at 79 characters, which would cut the errors: the copies' paths are long.
+    // LaTeX looks a file up before it reads it, and that lookup knows no output folder: it finds the copies through TEXINPUTS
+    const env = { max_print_line: '10000', TEXINPUTS: out + path.delimiter + (process.env.TEXINPUTS ?? '') + path.delimiter }
+    let result: { ok: boolean; out: string }
+    if (format) {
+      // when every edit is in a chapter the root \include's, those chapters are enough
+      const chapters = includedChapters(root).filter((chapter) => files.has(chapter.file))
+      // always written: without it the format would find the preview's own, which may name another chapter
+      fs.writeFileSync(path.join(out, `${ONLY_FILE}.tex`), chapters.length === files.size ? onlyChapters(chapters.map((chapter) => chapter.arg)) : '')
+      // one pass that writes no PDF: an error shows in the first
+      const args = [`-fmt=${name}`, '-draftmode', '-recorder', '-interaction=nonstopmode', '-file-line-error', `-output-directory=${out}`, path.basename(root)]
+      result = await run('pdflatex', args, cwd, TRY_TIMEOUT_MS, { ...env, TEXFORMATS: formatDir + path.delimiter })
+    } else {
+      const args = [...(hasRc ? [] : ['-pdf']), '-interaction=nonstopmode', '-file-line-error', '-bibtex-', `-outdir=${out}`, path.basename(root)]
+      result = await run('latexmk', args, cwd, TRY_TIMEOUT_MS, env)
+    }
+    const { ok, out: log } = result
     if (!ok) {
       // no error with a file and line: a timeout or a missing latexmk, not the edits
       const errors = errorsIn(log, cwd, out)
       return errors.length ? errors : null
     }
     // a file \input with ./ or ../ in front is read from the project all the same, and one the document leaves out is not read
-    const fls = fs.readFileSync(path.join(out, path.basename(root, '.tex') + '.fls'), 'utf8')
-    const read = new Set([...fls.matchAll(/^INPUT (.+)$/gm)].map((m) => path.resolve(cwd, m[1])))
+    const read = new Set(inputsOf(path.join(out, `${name}.fls`), cwd))
     return copies.every((copy) => read.has(copy.to) && !read.has(copy.from)) ? [] : null
   } catch {
     return null // the test build is a courtesy: a turn does not fail over it
@@ -213,9 +249,7 @@ async function runBuild() {
   // stays as it is when the chapter's folder is up to date and needs no pass
   let result = { ok: true, out: '' }
   if (preamble) {
-    // \includeonly itself: the kernel compares file names in a form only it produces. biblatex's bibliography
-    // is not printed: that is a third of a pass, and the citations in the text do not need it
-    const only = chapter ? `\\includeonly{${chapter.arg}}\n\\ifdefined\\printbibliography\\renewcommand\\printbibliography[1][]{}\\fi\n` : ''
+    const only = chapter ? onlyChapters([chapter.arg]) : ''
     const onlyFile = path.join(preamble.dir, `${ONLY_FILE}.tex`)
     if (!fs.existsSync(onlyFile) || fs.readFileSync(onlyFile, 'utf8') !== only) fs.writeFileSync(onlyFile, only)
     // the format is found by name through TEXFORMATS: pdflatex -recorder breaks on a format given as a path
