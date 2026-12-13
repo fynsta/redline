@@ -80,6 +80,66 @@ export function resolveConflicts(doc: string, resolutions: string[]): string {
   return out
 }
 
+export type Change = { kind: 'same' | 'del' | 'add'; text: string }
+
+// shortcut: above this many word pairs (about 1000 words a side) the whole middle is one change; a linear-space diff would lift it
+const MAX_WORD_PAIRS = 4_000_000
+
+/** What turns `a` into `b`, word by word, a deletion before the addition that replaces it. A word is a run of blanks or of anything else. */
+export function diffWords(a: string, b: string): Change[] {
+  const x = a.match(/\s+|\S+/g) ?? []
+  const y = b.match(/\s+|\S+/g) ?? []
+  let start = 0
+  while (start < x.length && start < y.length && x[start] === y[start]) start++
+  let endX = x.length
+  let endY = y.length
+  while (endX > start && endY > start && x[endX - 1] === y[endY - 1]) { endX--; endY-- }
+  const n = endX - start
+  const m = endY - start
+
+  const steps: Change[] = []
+  if (n * m > MAX_WORD_PAIRS) steps.push({ kind: 'del', text: x.slice(start, endX).join('') }, { kind: 'add', text: y.slice(start, endY).join('') })
+  else {
+    // common[i][j]: how many words the rests of both middles, from i and from j, have in common in order
+    const common = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--) common[i][j] = x[start + i] === y[start + j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1])
+    for (let i = 0, j = 0; i < n || j < m; ) {
+      if (i < n && j < m && x[start + i] === y[start + j]) {
+        steps.push({ kind: 'same', text: x[start + i] })
+        i++
+        j++
+      } else if (i < n && (j === m || common[i + 1][j] >= common[i][j + 1])) steps.push({ kind: 'del', text: x[start + i++] })
+      else steps.push({ kind: 'add', text: y[start + j++] })
+    }
+  }
+
+  const changes: Change[] = []
+  const same = (text: string) => {
+    if (!text) return
+    if (changes.at(-1)?.kind === 'same') changes.at(-1)!.text += text
+    else changes.push({ kind: 'same', text })
+  }
+  let del = ''
+  let add = ''
+  const close = () => {
+    if (del) changes.push({ kind: 'del', text: del })
+    if (add) changes.push({ kind: 'add', text: add })
+    del = add = ''
+  }
+  same(x.slice(0, start).join(''))
+  steps.forEach((step, k) => {
+    if (step.kind === 'del') del += step.text
+    else if (step.kind === 'add') add += step.text
+    // a blank between two changed words joins them: a rewritten phrase reads better whole than shredded word by word
+    else if ((del || add) && !step.text.trim() && steps[k + 1] && steps[k + 1].kind !== 'same') { del += step.text; add += step.text }
+    else { close(); same(step.text) }
+  })
+  close()
+  same(x.slice(endX).join(''))
+  return changes
+}
+
 export type DiffPart = { kind: 'same' | 'add' | 'del' | 'hunk' | 'file'; text: string }
 
 const WORD_DIFF: Record<string, DiffPart['kind']> = { ' ': 'same', '~': 'same', '+': 'add', '-': 'del' }

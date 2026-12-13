@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { marked } from 'marked'
 import { createEditor, type Mark, type Selection } from './editor.ts'
 import { createPdfPane } from './pdf.ts'
-import { locate, commonEnds } from '../server/text.ts'
+import { locate, commonEnds, diffWords } from '../server/text.ts'
 import { api, listDir, onEnter, setFlush, type Act } from './api.ts'
 import { Modal, type ModalState } from './modals.tsx'
 import { ThreadCard } from './thread.tsx'
@@ -111,6 +111,26 @@ const EMPTY = {
 
 const isTex = (file: string) => /\.(tex|bib|sty|cls)$/i.test(file)
 
+/** A proposed edit drawn into the text at `at`: each deleted stretch struck through, each added one shown after it. */
+function editMarks(at: number, edit: any, thread: string): Mark[] {
+  const marks: Mark[] = []
+  let pos = at
+  // the deletion that the next addition replaces
+  let struck: Mark | undefined
+  for (const change of diffWords(edit.old, edit.new)) {
+    if (change.kind === 'add') {
+      if (struck) struck.insert = change.text
+      else marks.push({ from: pos, to: pos, cls: 'rl-del', thread, insert: change.text })
+      struck = undefined
+      continue
+    }
+    struck = change.kind === 'del' ? { from: pos, to: pos + change.text.length, cls: 'rl-del', thread } : undefined
+    if (struck) marks.push(struck)
+    pos += change.text.length
+  }
+  return marks
+}
+
 function marksFor(threads: any[], file: string, doc: string, active: string | null): Mark[] {
   const marks: Mark[] = []
   for (const thread of threads) {
@@ -122,9 +142,7 @@ function marksFor(threads: any[], file: string, doc: string, active: string | nu
       if (edit.file !== file) continue
       if (edit.status === 'proposed') {
         const at = locate(doc, edit.old, hint)
-        if (at < 0) continue
-        const { prefix, suffix } = commonEnds(edit.old, edit.new)
-        marks.push({ from: at + prefix, to: at + edit.old.length - suffix, cls: 'rl-del', thread: thread.id, insert: edit.new.slice(prefix, edit.new.length - suffix) })
+        if (at >= 0) marks.push(...editMarks(at, edit, thread.id))
       } else if (edit.status === 'applied' && edit.new && doc.slice(edit.at, edit.at + edit.new.length) === edit.new) {
         marks.push({ from: edit.at, to: edit.at + edit.new.length, cls: 'rl-applied', thread: thread.id })
       }

@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { api, onEnter, type Act } from './api.ts'
-import { commonEnds } from '../server/text.ts'
+import { diffWords } from '../server/text.ts'
 
+/** A proposed edit, word by word. Unchanged text is cut down to the 60 characters next to each change. */
 function Diff({ old, text }: { old: string; text: string }) {
-  const { prefix, suffix } = commonEnds(old, text)
-  const context = (s: string, tail: boolean) => (s.length > 60 ? (tail ? `…${s.slice(-60)}` : `${s.slice(0, 60)}…`) : s)
+  const changes = diffWords(old, text)
+  const context = (s: string, i: number) => {
+    const afterChange = i > 0 ? s.slice(0, 60) : ''
+    const beforeChange = i < changes.length - 1 ? s.slice(-60) : ''
+    return changes.length > 1 && s.length > afterChange.length + beforeChange.length + 10 ? `${afterChange}…${beforeChange}` : s
+  }
   return (
     <div class="rl-diff">
-      {context(old.slice(0, prefix), true)}
-      <del>{old.slice(prefix, old.length - suffix)}</del>
-      <ins>{text.slice(prefix, text.length - suffix)}</ins>
-      {context(old.slice(old.length - suffix), false)}
+      {changes.map((change, i) => change.kind === 'del' ? <del>{change.text}</del> : change.kind === 'add' ? <ins>{change.text}</ins> : context(change.text, i))}
     </div>
   )
 }

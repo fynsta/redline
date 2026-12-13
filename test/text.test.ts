@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, fitDiff, includeArgs } from '../server/text.ts'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, diffWords, fitDiff, includeArgs } from '../server/text.ts'
 
 test('locate: unique, nearest to hint, ambiguous, absent', () => {
   assert.equal(locate('a b c', 'b'), 2)
@@ -121,4 +121,35 @@ test('fitDiff: short files stay whole, long ones share the rest equally, and non
   assert.equal(parts[2], longer.slice(0, 1000) + '\n[cut off]\n')
   assert.equal(fitDiff(long + short, 100000), long + short)
   assert.equal(fitDiff('', 100), '')
+})
+
+const readBack = (changes: { kind: string; text: string }[], drop: string) => changes.filter((c) => c.kind !== drop).map((c) => c.text).join('')
+
+test('diffWords marks only the words that changed, wherever they are', () => {
+  const a = 'The quick brown fox jumps over the lazy dog.', b = 'A quick brown fox leaps over the lazy cat.'
+  const changes = diffWords(a, b)
+  assert.deepEqual(changes, [
+    { kind: 'del', text: 'The' }, { kind: 'add', text: 'A' },
+    { kind: 'same', text: ' quick brown fox ' },
+    { kind: 'del', text: 'jumps' }, { kind: 'add', text: 'leaps' },
+    { kind: 'same', text: ' over the lazy ' },
+    { kind: 'del', text: 'dog.' }, { kind: 'add', text: 'cat.' },
+  ])
+  assert.equal(readBack(changes, 'add'), a)
+  assert.equal(readBack(changes, 'del'), b)
+})
+
+test('diffWords: a rewritten phrase is one change; a lone insertion or deletion; nothing to do', () => {
+  assert.deepEqual(diffWords('see the lazy dog run', 'see a big cat run'), [{ kind: 'same', text: 'see ' }, { kind: 'del', text: 'the lazy dog' }, { kind: 'add', text: 'a big cat' }, { kind: 'same', text: ' run' }])
+  assert.deepEqual(diffWords('a b', 'a x b'), [{ kind: 'same', text: 'a ' }, { kind: 'add', text: 'x ' }, { kind: 'same', text: 'b' }])
+  assert.deepEqual(diffWords('a x b', 'a b'), [{ kind: 'same', text: 'a ' }, { kind: 'del', text: 'x ' }, { kind: 'same', text: 'b' }])
+  assert.deepEqual(diffWords('same', 'same'), [{ kind: 'same', text: 'same' }])
+  assert.deepEqual(diffWords('', 'new'), [{ kind: 'add', text: 'new' }])
+  assert.deepEqual(diffWords('', ''), [])
+})
+
+test('diffWords: texts too long to compare word by word are one deletion and one addition', () => {
+  const words = (letter: string) => Array.from({ length: 3000 }, (_, i) => letter + i).join(' ')
+  const a = `start ${words('a')} end`, b = `start ${words('b')} end`
+  assert.deepEqual(diffWords(a, b), [{ kind: 'same', text: 'start ' }, { kind: 'del', text: words('a') }, { kind: 'add', text: words('b') }, { kind: 'same', text: ' end' }])
 })
