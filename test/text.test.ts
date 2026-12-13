@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, diffWords, fitDiff, includeArgs } from '../server/text.ts'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs } from '../server/text.ts'
 
 test('locate: unique, nearest to hint, ambiguous, absent', () => {
   assert.equal(locate('a b c', 'b'), 2)
@@ -54,7 +54,7 @@ test('parseWordDiff names the file and keeps words, line ends and hunks', () => 
   const porcelain = 'diff --git n.md n.md\nindex 8b97c1e..fb257ec 100644\n--- n.md\n+++ n.md\n@@ -1,2 +1,3 @@ some context\n The quick \n-brown\n+red\n  fox\n~\n+New line.\n~\n\\ No newline at end of file\n'
   assert.deepEqual(parseWordDiff(porcelain), [
     { kind: 'file', text: 'n.md' },
-    { kind: 'hunk', text: 'Line 1' },
+    { kind: 'hunk', text: 'Line 1', line: 1 },
     { kind: 'same', text: 'The quick ' },
     { kind: 'del', text: 'brown' },
     { kind: 'add', text: 'red' },
@@ -71,26 +71,28 @@ test('parseWordDiff names a rename by its new name', () => {
   assert.deepEqual(parseWordDiff(renamed), [
     { kind: 'file', text: 'new.md' },
     { kind: 'hunk', text: 'Renamed from old.md' },
-    { kind: 'hunk', text: 'Line 12' },
+    { kind: 'hunk', text: 'Line 12', line: 12 },
     { kind: 'del', text: 'a' },
     { kind: 'add', text: 'b' },
     { kind: 'same', text: '\n' },
   ])
-  assert.deepEqual(parseWordDiff('@@ -1,2 +0,0 @@\n-gone\n~\n')[0], { kind: 'hunk', text: 'Line 1' })
+  assert.deepEqual(parseWordDiff('@@ -1,2 +0,0 @@\n-gone\n~\n')[0], { kind: 'hunk', text: 'Line 1', line: 1 })
+  // a hunk is named by the line of its first change, not by the context above it
+  assert.deepEqual(parseWordDiff('@@ -10,5 +20,5 @@\n one\n~\n two \n~\n three \n-x\n+y\n~\n')[0], { kind: 'hunk', text: 'Line 22', line: 22 })
 })
 
 test('parseWordDiff reads several files and never takes a file header for changes', () => {
   const several = 'diff --git a b.md a b.md\nindex 1..2 100644\n--- a b.md\t\n+++ a b.md\t\n@@ -1 +1 @@\n-x\n+y\n~\ndiff --git fig.png fig.png\nindex 3..4 100644\nBinary files fig.png and fig.png differ\ndiff --git c.md c.md\nindex 5..6 100644\n--- c.md\n+++ c.md\n@@ -3 +3 @@\n+z\n~\n'
   assert.deepEqual(parseWordDiff(several), [
     { kind: 'file', text: 'a b.md' },
-    { kind: 'hunk', text: 'Line 1' },
+    { kind: 'hunk', text: 'Line 1', line: 1 },
     { kind: 'del', text: 'x' },
     { kind: 'add', text: 'y' },
     { kind: 'same', text: '\n' },
     { kind: 'file', text: 'fig.png' },
     { kind: 'same', text: 'Binary file changed\n' },
     { kind: 'file', text: 'c.md' },
-    { kind: 'hunk', text: 'Line 3' },
+    { kind: 'hunk', text: 'Line 3', line: 3 },
     { kind: 'add', text: 'z' },
     { kind: 'same', text: '\n' },
   ])
@@ -123,6 +125,11 @@ test('fitDiff: short files stay whole, long ones share the rest equally, and non
   assert.equal(fitDiff('', 100), '')
 })
 
+test('reverseDiff: what going back to the old text would change, deletions still first', () => {
+  const parts = parseWordDiff('@@ -1 +1 @@\n one \n-old\n+new\n  two\n+ more\n~\n')
+  assert.deepEqual(reverseDiff(parts).map((p) => `${p.kind}:${p.text}`), ['hunk:Line 1', 'same:one ', 'del:new', 'add:old', 'same: two', 'del: more', 'same:\n'])
+})
+
 const readBack = (changes: { kind: string; text: string }[], drop: string) => changes.filter((c) => c.kind !== drop).map((c) => c.text).join('')
 
 test('diffWords marks only the words that changed, wherever they are', () => {
@@ -152,4 +159,9 @@ test('diffWords: texts too long to compare word by word are one deletion and one
   const words = (letter: string) => Array.from({ length: 3000 }, (_, i) => letter + i).join(' ')
   const a = `start ${words('a')} end`, b = `start ${words('b')} end`
   assert.deepEqual(diffWords(a, b), [{ kind: 'same', text: 'start ' }, { kind: 'del', text: words('a') }, { kind: 'add', text: words('b') }, { kind: 'same', text: ' end' }])
+})
+
+test('statusWord says a git status code in a word', () => {
+  assert.deepEqual(['M', 'MM', 'T', '??', 'A', 'AM', 'D', 'R', 'RM', 'UU', 'AA', 'DU'].map(statusWord),
+    ['changed', 'changed', 'changed', 'new', 'new', 'new', 'deleted', 'renamed', 'renamed', 'conflict', 'conflict', 'conflict'])
 })

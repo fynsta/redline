@@ -6,9 +6,10 @@ import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { runClaude } from './claude.ts'
 import { parseConflicts, resolveConflicts, fitDiff } from './text.ts'
-import { project, state, merge, withJob, changed } from './store.ts'
+import { project, state, merge, withJob, changed, abs } from './store.ts'
 
 const DIFF_CHARS_FOR_MESSAGE = 40000
+const LOG_COMMITS = 1000
 
 export function git(args: string[], cwd = project.gitRoot!, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) =>
@@ -49,10 +50,15 @@ export async function status() {
 /** Repository-relative path of a project-relative one. */
 const inRepo = (file: string) => path.relative(project.gitRoot!, path.join(project.root, file))
 
+/** The project folder's path inside the repository, '' when it is the repository itself. */
+export const prefix = () => inRepo('')
+
+// whitespace runs count as words, or git drops the space next to a changed word
+const WORD_DIFF = ['--no-prefix', '--word-diff=porcelain', '--word-diff-regex=[^[:space:]]+|[[:space:]]+']
+
 /** `command`'s diff as the porcelain word diff that `parseWordDiff` reads. */
 const wordDiff = (command: string[], paths: string[] = [], env?: NodeJS.ProcessEnv) =>
-  // whitespace runs count as words, or git drops the space next to a changed word
-  git(['-c', 'core.quotePath=false', ...command, '--no-prefix', '--word-diff=porcelain', '--word-diff-regex=[^[:space:]]+|[[:space:]]+', '--', ...paths], undefined, env)
+  git(['-c', 'core.quotePath=false', ...command, ...WORD_DIFF, '--', ...paths], undefined, env)
 
 /**
  * What the working tree changes against the last commit, as `run` diffs it. Files never added to git show as new:
@@ -72,15 +78,16 @@ async function worktreeDiff(run: (command: string[], env: NodeJS.ProcessEnv) => 
   }
 }
 
-/** The plain diff, for the AI that drafts the commit message. */
-const diff = () => worktreeDiff((command, env) => git([...command, '--'], undefined, env))
+/** The plain diff of `files`, for the AI that drafts the commit message. */
+const diff = (files: string[]) => worktreeDiff((command, env) => git([...command, '--', ...files], undefined, env))
 
-/** The word diff, for the Changes dialog. */
-export const changes = () => worktreeDiff((command, env) => wordDiff(command, [], env))
+/** The word diff for the Changes dialog. With `from`, what the commits since that one changed: what a pull brought in. */
+export const changes = (from?: string) => (from ? wordDiff(['diff', commitId(from), 'HEAD']) : worktreeDiff((command, env) => wordDiff(command, [], env)))
 
-/** The last 40 commits that changed `file`, followed across renames; `path` is the file's repository path in that commit. */
+/** The commits that changed `file`, newest first and followed across renames; `path` is the file's repository path in that commit. */
 export async function log(file: string) {
-  const out = await tryGit(['-c', 'core.quotePath=false', 'log', '--follow', '--diff-merges=first-parent', '--name-only', '-n', '40', '--format=%x00%h%x09%ad%x09%an%x09%s', '--date=format:%Y-%m-%d %H:%M', '--', inRepo(file)])
+  // no paging: --skip counts commits before --follow has picked the file's own
+  const out = await tryGit(['-c', 'core.quotePath=false', 'log', '--follow', '--diff-merges=first-parent', '--name-only', '-n', String(LOG_COMMITS), '--format=%x00%h%x09%ad%x09%an%x09%s', '--date=format:%Y-%m-%d %H:%M', '--', inRepo(file)])
   return out.split('\0').filter(Boolean).map((entry) => {
     const [line, name = inRepo(file)] = entry.split('\n').filter(Boolean)
     const [sha, date, author, subject] = line.split('\t')
@@ -100,6 +107,11 @@ export const show = (sha: string, repoPath: string) => git(['show', `${commitId(
 export const commitDiff = (sha: string, repoPath: string) =>
   wordDiff(['show', '--follow', '--format=', '--diff-merges=first-parent', commitId(sha)], [repoPath])
 
+/** How project file `file` as it is now differs from its text in commit `sha` (at `repoPath` there), as a word diff from then to now. */
+export const compare = (sha: string, repoPath: string, file: string) =>
+  // a blob against a file on disk: git takes this form only without "--"
+  git(['-c', 'core.quotePath=false', 'diff', ...WORD_DIFF, `${commitId(sha)}:${repoPath}`, abs(file)])
+
 const claudeDefaults = () => ({
   cwd: project.root,
   model: state.settings.model,
@@ -107,25 +119,24 @@ const claudeDefaults = () => ({
   tools: '',
 })
 
+/** A commit message for `files` (repository-relative), written by the AI from their diff. */
 export async function draftMessage(files: string[]): Promise<string> {
-  const changes = fitDiff(await diff(), DIFF_CHARS_FOR_MESSAGE)
+  const changes = fitDiff(await diff(files), DIFF_CHARS_FOR_MESSAGE)
   const stat = await tryGit(['status', '--short', '--', ...files])
-  try {
-    const output = await withJob('Writing the commit message', (onActivity) =>
-      runClaude({
-        ...claudeDefaults(),
-        sessionId: randomUUID(),
-        resume: false,
-        onActivity,
-        system: 'You write git commit messages. Follow the commit rules in the project instructions if there are any. Otherwise: a subject in the imperative under 60 characters, a blank line, then what changed and why in paragraphs wrapped at 72 columns. No attribution lines.',
-        schema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] },
-        prompt: `Write the commit message for these files:\n${stat}\n\nDiff against the last commit (long files are cut off where marked):\n${changes}`,
-      }),
-    )
-    return output.message
-  } catch {
-    return ''
-  }
+  const output = await withJob('Writing the commit message', (onActivity) =>
+    runClaude({
+      ...claudeDefaults(),
+      sessionId: randomUUID(),
+      resume: false,
+      onActivity,
+      system: 'You write git commit messages. Follow the commit rules in the project instructions if there are any. Otherwise: a subject in the imperative under 60 characters, a blank line, then what changed and why in paragraphs wrapped at 72 columns. No attribution lines.',
+      schema: { type: 'object', properties: { message: { type: 'string' } }, required: ['message'] },
+      prompt: `Write the commit message for these files:\n${stat}\n\nDiff against the last commit (long files are cut off where marked):\n${changes}`,
+    }),
+  ).catch((error) => {
+    throw new Error(`The AI could not write the commit message: ${error.message}`)
+  })
+  return output.message
 }
 
 async function bumpParentPointer(subject: string): Promise<string> {
@@ -142,7 +153,8 @@ async function bumpParentPointer(subject: string): Promise<string> {
   }
 }
 
-export type LandResult = { landed: boolean; note: string; question?: string }
+/** `from`: the commit the branch stood at before a merge brought changes in. */
+export type LandResult = { landed: boolean; note: string; question?: string; from?: string }
 
 /** Commits `files` (repository-relative) with `message` and pushes; merges first when the remote moved. */
 export async function land(files: string[], message: string, bump: boolean): Promise<LandResult> {
@@ -151,26 +163,31 @@ export async function land(files: string[], message: string, bump: boolean): Pro
     await git(['add', '-A', '--', ...files])
     await git(['commit', '-m', message, '--', ...files])
   }
+  let from: string | undefined
   try {
     await git(['push'])
   } catch (error: any) {
     if (!/rejected|fetch first|non-fast-forward/.test(error.message)) throw error
     const pulled = await pull()
     if (pulled.question) return { landed: false, note: 'Committed. The remote had moved and the merge needs your answer; press Land again afterwards to push.', question: pulled.question }
+    from = pulled.from
     await git(['push'])
   }
   const subject = message.split('\n')[0] || (await git(['log', '-1', '--format=%s'])).trim()
   const pointer = bump && project.superproject ? await bumpParentPointer(subject) : project.superproject ? `The pointer in ${path.basename(project.superproject)} is now behind.` : ''
-  return { landed: true, note: `Pushed. ${pointer}`.trim() }
+  return { landed: true, note: `Pushed. ${pointer}`.trim(), from }
 }
 
-export type PullResult = { note: string; question?: string }
+/** `from`: the commit the branch stood at before the pull, when the pull brought changes in. */
+export type PullResult = { note: string; question?: string; from?: string }
 
 export async function pull(): Promise<PullResult> {
   await git(['fetch'])
+  const before = (await tryGit(['rev-parse', 'HEAD'])).trim()
   try {
     const out = await git(['-c', 'merge.conflictStyle=diff3', 'merge', '--no-edit', '@{u}'])
-    return { note: out.trim().split('\n').pop() || 'Up to date.' }
+    const moved = (await tryGit(['rev-parse', 'HEAD'])).trim() !== before
+    return { note: out.trim().split('\n').pop() || 'Up to date.', from: moved && before ? before : undefined }
   } catch (error) {
     if (!(await conflicted()).length) throw error
   }
@@ -225,10 +242,11 @@ export async function resolveMerge(answer?: string): Promise<PullResult> {
     fs.writeFileSync(path.join(project.gitRoot!, file), resolveConflicts(read(file), resolutions))
   }
   await git(['add', '--', ...files])
+  const before = (await git(['rev-parse', 'HEAD'])).trim()
   await git(['commit', '--no-edit'])
   merge.question = merge.sessionId = null
   changed(false)
-  return { note: `Merged ${blocks.length} conflict${blocks.length > 1 ? 's' : ''} in ${files.join(', ')}. ${output.summary}` }
+  return { note: `Merged ${blocks.length} conflict${blocks.length > 1 ? 's' : ''} in ${files.join(', ')}. ${output.summary}`, from: before }
 }
 
 export async function abortMerge() {

@@ -408,6 +408,7 @@ function App() {
     setBusy('pull')
     const result = await act(() => api('POST', '/api/git/pull'))
     if (result) say(result.note)
+    if (result?.from) setModal({ kind: 'diff', from: result.from })
     setBusy('')
     refreshGit()
   }
@@ -532,12 +533,14 @@ function App() {
           state={server.merge.question ? { kind: 'merge', question: server.merge.question } : modal}
           server={server}
           close={() => setModal(null)}
+          show={setModal}
+          files={files}
           scheme={scheme}
           setScheme={setScheme}
           act={act}
           say={say}
           refreshGit={refreshGit}
-          open={(path, line) => openFile(path, (e) => line && e.revealLine(line))}
+          open={(path, line) => act(() => openFile(path, (e) => line && e.revealLine(line)))}
         />
       )}
       {toast && <div class={`rl-toast ${toast.error ? 'rl-error' : ''}`} onClick={() => setToast(null)}>{toast.text}</div>}

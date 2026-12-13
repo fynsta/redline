@@ -147,7 +147,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-question { background: var(--panel); border-left: 3px solid var(--mark-on); padding: 8px 10px; white-space: pre-wrap; color: var(--ink) !important; }
 .rl-files { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
 .rl-files label { display: block; }
-.rl-files code { color: var(--muted); font-family: var(--mono); }
+.rl-files small { color: var(--muted); }
 /* the message box fits the 72 columns commit messages wrap at, plus padding, border and a scrollbar; its dialog grows around it */
 .rl-message { font: 13px/1.5 var(--mono); width: calc(72ch + 36px); max-width: 100%; }
 .rl-modal:has(.rl-message) { width: fit-content; max-width: 92vw; }
@@ -158,6 +158,9 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-history li span { display: block; font-size: 11px; color: var(--muted); }
 .rl-modal pre { font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow: auto; max-height: 60vh; margin: 0; background: var(--panel); padding: 10px; border-radius: 8px; }
 .rl-difftext .hunk { color: var(--accent); font-weight: 600; }
+.rl-difftext .rl-link { color: inherit; font: inherit; }
+.rl-history > div { min-width: 0; }
+.rl-history .rl-hint { margin-top: 0; }
 .rl-difftext .file { display: block; margin-top: 14px; padding-bottom: 3px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
 .rl-difftext .file:first-child { margin-top: 0; }
 .rl-toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; max-width: 70vw; z-index: 20; cursor: pointer; white-space: pre-wrap; box-shadow: 0 8px 30px #00000040; }

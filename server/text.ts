@@ -140,14 +140,16 @@ export function diffWords(a: string, b: string): Change[] {
   return changes
 }
 
-export type DiffPart = { kind: 'same' | 'add' | 'del' | 'hunk' | 'file'; text: string }
+export type DiffPart = { kind: 'same' | 'add' | 'del' | 'hunk' | 'file'; text: string; /** of a hunk: the line of its first change in the new text */ line?: number }
 
 const WORD_DIFF: Record<string, DiffPart['kind']> = { ' ': 'same', '~': 'same', '+': 'add', '-': 'del' }
 
-/** The parts of a `git diff --no-prefix --word-diff=porcelain`. Each file opens with its name and each hunk with the line it starts at; '~' ends a line. */
+/** The parts of a `git diff --no-prefix --word-diff=porcelain`. Each file opens with its name and each hunk with the line of its first change; '~' ends a line. */
 export function parseWordDiff(diff: string): DiffPart[] {
   const parts: DiffPart[] = []
   let file: DiffPart | undefined
+  // the hunk whose first change is still to come
+  let opening: DiffPart | undefined
   let inHunk = false
   for (const line of diff.split('\n')) {
     const hunk = /^@@ -\S+ \+(\d+)/.exec(line)
@@ -160,14 +162,37 @@ export function parseWordDiff(diff: string): DiffPart[] {
     } else if (hunk) {
       inHunk = true
       // a hunk that deletes the whole file starts at +0
-      parts.push({ kind: 'hunk', text: `Line ${Math.max(1, Number(hunk[1]))}` })
+      opening = { kind: 'hunk', text: '', line: Math.max(1, Number(hunk[1])) }
+      parts.push(opening)
     } else if (line.startsWith('rename from ')) parts.push({ kind: 'hunk', text: `Renamed from ${line.slice(12)}` })
     else if (line.startsWith('rename to ') && file) file.text = line.slice(10)
     else if (line.startsWith('Binary files ')) parts.push({ kind: 'same', text: 'Binary file changed\n' })
-    else if (inHunk && kind) parts.push({ kind, text: line === '~' ? '\n' : line.slice(1) })
+    else if (inHunk && kind) {
+      if (kind !== 'same') opening = undefined
+      else if (line === '~' && opening) opening.line!++
+      parts.push({ kind, text: line === '~' ? '\n' : line.slice(1) })
+    }
   }
+  for (const part of parts) if (part.line) part.text = `Line ${part.line}`
   return parts
 }
+
+/** A word diff read the other way round: what going from the new text back to the old one would change. */
+export function reverseDiff(parts: DiffPart[]): DiffPart[] {
+  const back = parts.map((p): DiffPart => (p.kind === 'add' ? { ...p, kind: 'del' } : p.kind === 'del' ? { ...p, kind: 'add' } : p))
+  // a deletion still comes before the addition that replaces it
+  for (let i = 0; i + 1 < back.length; i++) {
+    if (back[i].kind !== 'add' || back[i + 1].kind !== 'del') continue
+    const addition = back[i]
+    back[i] = back[i + 1]
+    back[++i] = addition
+  }
+  return back
+}
+
+/** A file's two-letter `git status` code in a word. */
+export const statusWord = (code: string) =>
+  /U|AA|DD/.test(code) ? 'conflict' : /[?A]/.test(code) ? 'new' : code.includes('D') ? 'deleted' : code.includes('R') ? 'renamed' : 'changed'
 
 /** A git diff cut to about `limit` characters without one file crowding out another: short files stay whole, long ones share the rest equally. */
 export function fitDiff(diff: string, limit: number): string {

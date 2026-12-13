@@ -5,8 +5,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { project } from '../server/store.ts'
-import { changes, draftMessage } from '../server/git.ts'
-import { parseWordDiff } from '../server/text.ts'
+import { changes, compare, draftMessage, log, pull } from '../server/git.ts'
+import { parseWordDiff, reverseDiff } from '../server/text.ts'
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd, encoding: 'utf8' })
 
 /** A repository with a.md committed and then changed, and new.md never added. `dir` is its parent folder. */
 function repo(t: TestContext) {
@@ -14,7 +16,7 @@ function repo(t: TestContext) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const root = path.join(dir, 'repo')
   fs.mkdirSync(root)
-  const run = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: root, encoding: 'utf8' })
+  const run = (...args: string[]) => git(root, ...args)
   run('init', '-q')
   fs.writeFileSync(path.join(root, 'a.md'), 'one\n')
   run('add', 'a.md')
@@ -22,8 +24,18 @@ function repo(t: TestContext) {
   fs.writeFileSync(path.join(root, 'a.md'), 'two\n')
   fs.writeFileSync(path.join(root, 'new.md'), 'fresh\n')
   project.root = project.gitRoot = root
-  return { dir, run }
+  return { dir, root, run }
 }
+
+/** Has the next AI runs done by `script`, a stand-in for the CLI. */
+function claude(t: TestContext, file: string, script?: string) {
+  if (script) fs.writeFileSync(file, `#!/usr/bin/env node\n${script}\n`, { mode: 0o755 })
+  const before = process.env.REDLINE_CLAUDE
+  process.env.REDLINE_CLAUDE = file
+  t.after(() => { if (before === undefined) delete process.env.REDLINE_CLAUDE; else process.env.REDLINE_CLAUDE = before })
+}
+
+const filesIn = (diff: string) => parseWordDiff(diff).filter((p) => p.kind === 'file').map((p) => p.text)
 
 test('changes: files never added to git are shown, and the index is left as it was', async (t) => {
   const { run } = repo(t)
@@ -33,20 +45,58 @@ test('changes: files never added to git are shown, and the index is left as it w
   assert.equal(run('status', '--porcelain'), ' M a.md\n?? new.md\n')
 })
 
-test('draftMessage: the AI is shown what never-added files contain, and the index is left as it was', async (t) => {
+test('draftMessage: the AI is shown the ticked files, also those never added, and the index is left as it was', async (t) => {
   const { dir, run } = repo(t)
-  // a stand-in for the CLI that answers with the prompt it was given
-  const echo = path.join(dir, 'claude.mjs')
-  fs.writeFileSync(echo, `#!/usr/bin/env node
-const a = process.argv.slice(2)
-console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { message: a[a.indexOf('-p') + 1] } }))
-`, { mode: 0o755 })
-  const before = process.env.REDLINE_CLAUDE
-  process.env.REDLINE_CLAUDE = echo
-  t.after(() => { if (before === undefined) delete process.env.REDLINE_CLAUDE; else process.env.REDLINE_CLAUDE = before })
+  // answers with the prompt it was given
+  claude(t, path.join(dir, 'claude.mjs'), `const a = process.argv.slice(2)
+console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { message: a[a.indexOf('-p') + 1] } }))`)
 
-  const prompt = await draftMessage(['a.md', 'new.md'])
-  assert.match(prompt, /^\+two$/m)
-  assert.match(prompt, /^\+fresh$/m)
+  const both = await draftMessage(['a.md', 'new.md'])
+  assert.match(both, /^\+two$/m)
+  assert.match(both, /^\+fresh$/m)
+  const one = await draftMessage(['a.md'])
+  assert.match(one, /^\+two$/m)
+  assert.doesNotMatch(one, /fresh|new\.md/)
   assert.equal(run('status', '--porcelain'), ' M a.md\n?? new.md\n')
+})
+
+test('draftMessage: a run that fails is an error, not an empty message', async (t) => {
+  const { dir } = repo(t)
+  claude(t, path.join(dir, 'no-such-cli'))
+  await assert.rejects(draftMessage(['a.md']), /could not write the commit message/)
+})
+
+test('log and compare: every commit of a file, and how an old version differs from the text now', async (t) => {
+  const { root, run } = repo(t)
+  run('commit', '-q', '-am', 'second')
+  fs.writeFileSync(path.join(root, 'a.md'), 'three\n')
+  const commits = await log('a.md')
+  assert.deepEqual(commits.map((c) => [c.subject, c.path]), [['second', 'a.md'], ['first', 'a.md']])
+
+  // restoring the first version would turn "three" back into "one"
+  const diff = await compare(commits[1].sha, commits[1].path, 'a.md')
+  const back = reverseDiff(parseWordDiff(diff))
+  assert.deepEqual(back.filter((p) => p.kind === 'del' || p.kind === 'add').map((p) => `${p.kind}:${p.text}`), ['del:three', 'add:one'])
+  assert.doesNotMatch(diff, /two/)
+  await assert.rejects(async () => compare(commits[1].sha, commits[1].path, '../outside.md'), /Outside the project/)
+})
+
+test('pull: says where the branch stood before, so what came in can be shown', async (t) => {
+  const { dir, run } = repo(t)
+  git(dir, 'init', '-q', '--bare', 'origin.git')
+  run('remote', 'add', 'origin', path.join(dir, 'origin.git'))
+  run('push', '-q', '-u', 'origin', 'HEAD')
+  git(dir, 'clone', '-q', 'origin.git', 'other')
+  const other = path.join(dir, 'other')
+  fs.writeFileSync(path.join(other, 'b.md'), 'from elsewhere\n')
+  git(other, 'add', 'b.md')
+  git(other, 'commit', '-q', '-m', 'elsewhere')
+  git(other, 'push', '-q')
+
+  const before = run('rev-parse', 'HEAD').trim()
+  const result = await pull()
+  assert.equal(result.from, before)
+  assert.deepEqual(filesIn(await changes(result.from)), ['b.md'])
+  // nothing new: nothing to show
+  assert.equal((await pull()).from, undefined)
 })

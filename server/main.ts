@@ -63,10 +63,12 @@ const routes: Record<string, Handler> = {
   'POST /api/source-to-pdf': ({ file, line }) => latex.sourceToPdf(file, line),
 
   'GET /api/git/status': () => git.status(),
-  'GET /api/git/diff': () => git.changes().then((text) => ({ text })),
+  // `prefix`: what turns a path of the diff into a project path
+  'GET /api/git/diff': (_, q) => git.changes(q.get('from') ?? undefined).then((text) => ({ text, prefix: git.prefix() })),
   'GET /api/git/log': (_, q) => git.log(q.get('path')!),
   'GET /api/git/show': (_, q) => git.show(q.get('sha')!, q.get('path')!).then((text) => ({ text })),
   'GET /api/git/commitdiff': (_, q) => git.commitDiff(q.get('sha')!, q.get('path')!).then((text) => ({ text })),
+  'GET /api/git/compare': (_, q) => git.compare(q.get('sha')!, q.get('path')!, q.get('file')!).then((text) => ({ text })),
   'POST /api/git/draft': ({ files }) => git.draftMessage(files).then((message) => ({ message })),
   'POST /api/git/land': ({ files, message, bump }) => git.land(files, message, bump),
   'POST /api/git/pull': () => git.pull(),
