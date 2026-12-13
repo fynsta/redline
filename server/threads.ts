@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { enqueue, runClaude, READ_TOOLS } from './claude.ts'
 import { locate, replaceAt, between } from './text.ts'
 import { buildDir, pdfPath, sourceToPdf, tryBuild } from './latex.ts'
-import { state, project, build, changed, readText, writeText, abs, anchorHint, type Thread, type Edit } from './store.ts'
+import { state, project, build, changed, readText, tree, writeText, abs, anchorHint, type Thread, type Edit } from './store.ts'
 
 const TURNS_PER_SESSION = 40
 /** characters remembered on each side of an applied edit */
@@ -30,7 +30,7 @@ When you write new sentences, state the specific claim and stop. Use the plain w
 
 Replies and review comments are notes in the margin, which the user reads between two sentences of their own work. Answer first, with no praise and without restating the comment. After an edit, say what you changed in a sentence or two, and why only where that is not obvious. Answer a question in one short paragraph: the answer, then the one or two reasons that decide it, in about 80 words unless the user asks for more. Leave out what they did not ask about, however true. Do not close with an offer or a question about what to do next: if a change follows from your answer, name it in a clause, and the user will ask for it if they want it.
 
-Before your first edit, read the project's own writing rules (AGENTS.md, CLAUDE.md and any writing guide they point to) and follow them; where they differ from the above, they win. The user decides whether edits are shown as suggestions or applied at once; write them the same way.`
+Before your first answer, read the project's own writing rules (AGENTS.md, CLAUDE.md and any writing guide they point to) and follow them; where they differ from the above, they win. The user decides whether edits are shown as suggestions or applied at once; write them the same way.`
 
 /** Names this system prompt: a session begun under another one would keep that, so it is not resumed. */
 const SYSTEM_ID = createHash('sha1').update(SYSTEM).digest('hex').slice(0, 12)
@@ -84,13 +84,19 @@ function newThread(file: string, quote: string | null, pos: number, author: 'use
   return thread
 }
 
-/** Path the AI gave, as a project-relative one inside the project. */
+/**
+ * Path the AI gave, as a project-relative one. Only a file the editor lists: an edit to git's or the build's
+ * configuration, which an instruction planted in a web page or a source could ask for, would run code.
+ */
 function projectFile(file: string): string {
-  return path.relative(project.root, abs(path.isAbsolute(file) ? path.relative(project.root, file) : file))
+  const rel = path.relative(project.root, abs(path.isAbsolute(file) ? path.relative(project.root, file) : file))
+  if (!tree().includes(rel)) throw new Error(`Not a file of the project's text: ${rel}`)
+  return rel
 }
 
 export function applyEdit(thread: Thread, edit: Edit) {
   if (edit.status === 'applied') return
+  projectFile(edit.file) // also for an edit saved before proposals were checked
   const doc = readText(edit.file)
   const at = locate(doc, edit.old, anchorHint(thread, edit.file, doc))
   if (at < 0) throw new Error('The text this edit replaces has changed or occurs more than once')

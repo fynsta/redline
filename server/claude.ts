@@ -66,13 +66,17 @@ export function runClaude(o: RunOptions): Promise<any> {
     '--output-format', 'stream-json', '--verbose',
     '--tools', o.tools,
     '--permission-prompts', 'none',
-    // project instructions only: no personal plugins, hooks or MCP servers
-    '--setting-sources', 'project', '--strict-mcp-config', '--disable-slash-commands',
+    // no settings files, the user's or the project's: theirs can name hooks, which are commands, and plugins or MCP servers
+    '--restricted', '--strict-mcp-config', '--disable-slash-commands',
     '--model', o.model, '--effort', o.effort,
     '--append-system-prompt', o.system,
     '--json-schema', JSON.stringify(o.schema),
     o.resume ? '--resume' : '--session-id', o.sessionId,
   ]
+  // Dot-files and dot-folders (.env, .git, .ssh) are not read: an instruction planted in a web page or a source could
+  // have the AI send them out through a web fetch. A rule is rooted at its folder, so each folder gets its own.
+  // shortcut: a secret in an ordinarily named file stays readable; name more patterns here if a project keeps one
+  args.push('--disallowedTools', ...[o.cwd, ...(o.addDirs ?? [])].flatMap((root) => [`Read(/${root}/**/.*)`, `Read(/${root}/**/.*/**)`]))
   // last: --add-dir takes every argument after it
   if (o.addDirs?.length) args.push('--add-dir', ...o.addDirs)
 

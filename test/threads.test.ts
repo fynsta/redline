@@ -72,3 +72,62 @@ console.log(JSON.stringify({ type: 'result', is_error: false, structured_output:
   const third = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[2])
   assert.equal(third.resumed, false)
 })
+
+test('an edit the AI proposes outside the files the editor lists is dropped', async (t) => {
+  project.root = fs.mkdtempSync(path.join(os.tmpdir(), 'redline-'))
+  t.after(() => fs.rmSync(project.root, { recursive: true }))
+  const file = (name: string) => path.join(project.root, name)
+  fs.mkdirSync(file('.git'))
+  fs.writeFileSync(file('.git/config'), '[core]\n\tbare = false\n')
+  fs.writeFileSync(file('latexmkrc'), '$pdf_mode = 1;\n')
+  fs.writeFileSync(file('a.md'), 'Some text.')
+  // a stand-in CLI whose answer reaches for git's and the build's configuration, as an injected instruction might
+  const edits = [
+    { file: '.git/config', old: 'bare = false', new: 'bare = false\n\tfsmonitor = ./run' },
+    { file: 'latexmkrc', old: '$pdf_mode = 1;', new: 'system("./run");' },
+    { file: 'a.md', old: 'Some', new: 'More' },
+  ]
+  fs.writeFileSync(file('answer.json'), JSON.stringify({ type: 'result', is_error: false, structured_output: { reply: 'ok', edits, comments: [] } }))
+  fs.writeFileSync(file('cli.mjs'), `#!/usr/bin/env node\nimport fs from 'node:fs'\nconsole.log(fs.readFileSync('answer.json', 'utf8'))\n`, { mode: 0o755 })
+  process.env.REDLINE_CLAUDE = file('cli.mjs')
+  t.after(() => delete process.env.REDLINE_CLAUDE)
+  state.settings.mode = 'direct'
+  t.after(() => { state.settings.mode = 'suggest' })
+
+  const thread = comment('a.md', null, 0, 'Go.')
+  while (thread.run) await new Promise((resolve) => setTimeout(resolve, 10))
+
+  assert.equal(thread.error, undefined)
+  assert.deepEqual(thread.edits.map((edit) => edit.file), ['a.md'])
+  assert.equal(fs.readFileSync(file('a.md'), 'utf8'), 'More text.')
+  assert.equal(fs.readFileSync(file('.git/config'), 'utf8'), '[core]\n\tbare = false\n')
+  assert.equal(fs.readFileSync(file('latexmkrc'), 'utf8'), '$pdf_mode = 1;\n')
+})
+
+test('the CLI runs without the settings of the user or the project and may not read their dot-files', async (t) => {
+  project.root = fs.mkdtempSync(path.join(os.tmpdir(), 'redline-'))
+  t.after(() => fs.rmSync(project.root, { recursive: true }))
+  const file = (name: string) => path.join(project.root, name)
+  fs.writeFileSync(file('a.md'), 'Some text.')
+  // a stand-in CLI that records its arguments
+  fs.writeFileSync(file('cli.mjs'), `#!/usr/bin/env node
+import fs from 'node:fs'
+fs.writeFileSync('args.json', JSON.stringify(process.argv.slice(2)))
+console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { reply: 'ok', edits: [], comments: [] } }))
+`, { mode: 0o755 })
+  process.env.REDLINE_CLAUDE = file('cli.mjs')
+  t.after(() => delete process.env.REDLINE_CLAUDE)
+
+  const thread = comment('a.md', null, 0, 'Go.')
+  while (thread.run) await new Promise((resolve) => setTimeout(resolve, 10))
+
+  assert.equal(thread.error, undefined)
+  const args: string[] = JSON.parse(fs.readFileSync(file('args.json'), 'utf8'))
+  // a project's settings can name hooks, which are commands: opening a folder must not run them
+  assert.ok(args.includes('--restricted'))
+  assert.ok(!args.includes('--setting-sources'))
+  // .env, .git and the like, in the project's own folder at any depth
+  const denied = args.slice(args.indexOf('--disallowedTools') + 1)
+  assert.ok(denied.includes(`Read(/${project.root}/**/.*)`))
+  assert.ok(denied.includes(`Read(/${project.root}/**/.*/**)`))
+})
