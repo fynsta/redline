@@ -1,0 +1,30 @@
+{
+  "name": "redline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "redline": "bin/redline.js"
+  },
+  "scripts": {
+    "build": "node build.js",
+    "test": "node --test test/",
+    "start": "node build.js && node bin/redline.js"
+  },
+  "dependencies": {
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "codemirror": "^6.0.2",
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.1",
+    "pdfjs-dist": "^6.5.438",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

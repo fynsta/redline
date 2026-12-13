@@ -1,0 +1,160 @@
+// The open project: its files, its threads in .redline/state.json, and what the browser is told.
+import fs from 'node:fs'
+import path from 'node:path'
+import { locate } from './text.ts'
+import { load } from './claude.ts'
+
+export type Edit = {
+  id: string
+  file: string
+  old: string
+  new: string
+  status: 'proposed' | 'applied' | 'rejected'
+  /** offset where an applied edit landed */
+  at?: number
+  /** the text just before and after an applied edit: tells later what the user made of it */
+  around?: [string, string]
+  /** index of the message that proposed it; missing on edits saved before this was recorded */
+  turn?: number
+}
+export type Thread = {
+  id: string
+  file: string
+  /** anchored passage, null for the whole file */
+  quote: string | null
+  pos: number
+  status: 'open' | 'resolved'
+  author: 'user' | 'ai'
+  /** `steps`: what the AI did to get to this answer */
+  messages: { role: 'user' | 'ai'; text: string; at: string; steps?: string[]; warning?: string }[]
+  edits: Edit[]
+  run: null | 'queued' | 'running'
+  /** steps of the turn that is running or that failed */
+  activity: string[]
+  error?: string
+}
+export type Settings = {
+  mode: 'suggest' | 'direct'
+  model: string
+  effort: string
+  bumpParentPointer: boolean
+  /** compile the LaTeX preamble once and reuse it */
+  precompilePreamble: boolean
+  /** preview only the \include'd chapter opened last, not the whole document */
+  chapterOnly: boolean
+  /** root .tex relative to the project, empty to detect */
+  texRoot: string
+}
+type State = { settings: Settings; threads: Thread[]; sessions: Record<string, { id: string; turns: number; /** edits whose correction this session was told of */ told?: string[]; /** the system prompt it began under */ system?: string }>; nextId: number }
+
+export const EDITABLE = /\.(tex|md|markdown|bib|txt|sty|cls)$/i
+
+export const project = { root: '', gitRoot: null as string | null, superproject: null as string | null }
+export let state: State = {
+  settings: { mode: 'suggest', model: 'opus', effort: 'medium', bumpParentPointer: true, precompilePreamble: true, chapterOnly: true, texRoot: '' },
+  threads: [],
+  sessions: {},
+  nextId: 1,
+}
+/** Work outside threads (commit message, merge), shown while it runs. */
+export const jobs: { id: number; label: string; activity: string[] }[] = []
+export const build = {
+  status: 'idle' as 'idle' | 'building' | 'ok' | 'failed',
+  errors: [] as { file: string; line: number; message: string }[],
+  hasPdf: false,
+  version: 0,
+  /** the one chapter the PDF holds, null for the whole document */
+  chapter: null as string | null,
+  /** whether the root \include's chapters a build can be narrowed to */
+  canChapter: false,
+}
+export const merge = { question: null as string | null, sessionId: null as string | null }
+
+const stateFile = () => path.join(project.root, '.redline', 'state.json')
+const listeners = new Set<() => void>()
+export const onChange = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) }
+
+export function openProject(root: string) {
+  project.root = root
+  if (fs.existsSync(stateFile())) {
+    const saved = JSON.parse(fs.readFileSync(stateFile(), 'utf8'))
+    state = { ...state, ...saved, settings: { ...state.settings, ...saved.settings } }
+    for (const thread of state.threads) thread.run = null
+  }
+}
+
+/** Saves and tells the browser. `persist: false` for changes not worth a write (activity lines). */
+export function changed(persist = true) {
+  if (persist) {
+    fs.mkdirSync(path.dirname(stateFile()), { recursive: true })
+    fs.writeFileSync(stateFile(), JSON.stringify(state, null, 1))
+  }
+  for (const listener of listeners) listener()
+}
+
+/** Absolute path of a project file; throws on a path that leaves the project. */
+export function abs(rel: string): string {
+  const full = path.resolve(project.root, rel)
+  if (full !== project.root && !full.startsWith(project.root + path.sep)) throw new Error(`Outside the project: ${rel}`)
+  return full
+}
+export const readText = (rel: string) => fs.readFileSync(abs(rel), 'utf8')
+export const writeText = (rel: string, text: string) => fs.writeFileSync(abs(rel), text)
+
+export function tree(dir = ''): string[] {
+  const files: string[] = []
+  for (const entry of fs.readdirSync(abs(dir || '.'), { withFileTypes: true })) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
+    const rel = path.join(dir, entry.name)
+    if (entry.isDirectory()) files.push(...tree(rel))
+    else if (EDITABLE.test(entry.name)) files.push(rel)
+  }
+  return files.sort()
+}
+
+export function anchorHint(thread: Thread, file: string, doc: string): number | undefined {
+  if (thread.file !== file) return undefined
+  if (!thread.quote) return undefined
+  const at = locate(doc, thread.quote, thread.pos)
+  return at < 0 ? thread.pos : at
+}
+
+export function publicState() {
+  const docs = new Map<string, string | null>()
+  const doc = (file: string) => {
+    if (!docs.has(file)) {
+      try { docs.set(file, readText(file)) } catch { docs.set(file, null) }
+    }
+    return docs.get(file)!
+  }
+  const threads = state.threads.map((thread) => ({
+    ...thread,
+    edits: thread.edits.map((edit) => {
+      const text = doc(edit.file)
+      const stale = edit.status === 'proposed' && (text === null || locate(text, edit.old, anchorHint(thread, edit.file, text)) < 0)
+      return { ...edit, stale }
+    }),
+  }))
+  return {
+    project: { name: path.basename(project.root), git: !!project.gitRoot, superproject: project.superproject && path.basename(project.superproject) },
+    settings: state.settings,
+    threads,
+    jobs,
+    load: load(),
+    build,
+    merge: { question: merge.question },
+  }
+}
+
+let nextJob = 1
+export async function withJob<T>(label: string, work: (onActivity: (line: string) => void) => Promise<T>): Promise<T> {
+  const job = { id: nextJob++, label, activity: [] as string[] }
+  jobs.push(job)
+  changed(false)
+  try {
+    return await work((line) => { job.activity.push(line); changed(false) })
+  } finally {
+    jobs.splice(jobs.indexOf(job), 1)
+    changed(false)
+  }
+}

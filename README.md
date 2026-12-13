@@ -1,0 +1,25 @@
+# Redline
+
+A local editor for writing Markdown and LaTeX with an AI. You comment on a passage, the AI answers in a thread and proposes edits as inline diffs, and you accept, change, reject or reply.
+
+```bash
+npm install && npm run build && npm link
+redline path/to/folder        # --port 4747, --no-open
+```
+
+Needs Node 24+, the `claude` CLI signed in (`claude auth login`), and for LaTeX `latexmk` and `synctex`.
+
+## How it works
+
+- **Threads.** A comment on a selection or a file starts a headless `claude -p` run with read-only tools (read, search, web). On a LaTeX file it can also read the build, the PDF and the log, and is told the build's errors and the PDF page of its passage. Threads on one file share one Claude session; different files run in parallel, three at most. Each thread reads as a chat: the AI's steps appear as it works and stay with its answer. Enter sends, Shift+Enter breaks the line, Enter in an empty reply box resolves the thread.
+- **Edits.** The AI never writes files. It returns `{file, old, new}` edits and the server applies them: on Accept, or at once in "AI edits directly" mode, where each edit keeps a Revert. *Change* accepts an edit and selects what it changed in the editor, to be reworded there. When you reword an applied edit, later turns show the AI its wording beside yours, so it learns how you write. An edit whose `old` text no longer matches is marked out of date. Before LaTeX edits are shown, the document is test-built with them in a scratch folder beside the build, never in the project: if that build fails, the AI gets one chance to mend its edits, and edits that still fail carry a warning and are not applied at once. While you approve edits by hand, the AI is told to leave out any marker for AI-written text (such as `\aidraft{}`) that the project's rules ask for.
+- **Review.** The AI reads a file or selection and opens one thread per point.
+- **Preview.** `.tex`: `latexmk` reruns after each change into `~/.redline/build/`, never into the project. The preamble is compiled once into a TeX format (`mylatexformat`) and reused until it or a file it loads changes; if a build with a new format fails where a plain build works, the format is dropped. A setting turns this off. If the root `\include`s its chapters, "PDF: chapter only" in the file bar builds just the chapter opened last, each chapter in a build folder of its own, with `pdflatex` alone and without printing a biblatex bibliography: page numbers, references and citations come from the last whole build, which runs once when Redline starts. This needs the precompiled preamble. Double-click the PDF to jump to the source, Cmd+J to jump to the PDF. `.md`: rendered HTML.
+- **Git.** *Land* commits the ticked files with an AI-drafted message you can edit, and pushes; if the project is a submodule it also commits and pushes the pointer in the parent (a setting). *Pull* merges; the AI resolves conflicts and asks one question when it cannot tell what to keep. Nothing is committed without Land.
+- **Storage.** Threads live in `.redline/state.json` in the project, excluded from git through `.git/info/exclude`.
+
+## Layout
+
+`server/` runs on Node without a build step: `text.ts` (locating and replacing text, conflict blocks, word diffs; tested), `claude.ts` (runner and queue), `store.ts` (project state), `threads.ts`, `latex.ts`, `git.ts`, `main.ts` (HTTP). `client/` is Preact, CodeMirror 6 and pdf.js, bundled by `build.js`.
+
+`npm test` runs the text tests. `REDLINE_CLAUDE=$PWD/test/fakeclaude.mjs redline <folder>` swaps the CLI for a stand-in that answers without using Claude.

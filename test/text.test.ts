@@ -1,0 +1,124 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, fitDiff, includeArgs } from '../server/text.ts'
+
+test('locate: unique, nearest to hint, ambiguous, absent', () => {
+  assert.equal(locate('a b c', 'b'), 2)
+  assert.equal(locate('x the y the z', 'the', 9), 8)
+  assert.equal(locate('x the y the z', 'the', 0), 2)
+  assert.equal(locate('x the y the z', 'the'), -1)
+  assert.equal(locate('abc', 'q'), -1)
+  assert.equal(locate('abc', ''), -1)
+})
+
+test('commonEnds does not overlap', () => {
+  assert.deepEqual(commonEnds('the cat sat', 'the dog sat'), { prefix: 4, suffix: 4 })
+  assert.deepEqual(commonEnds('aa', 'aaa'), { prefix: 2, suffix: 0 })
+  assert.deepEqual(commonEnds('', 'x'), { prefix: 0, suffix: 0 })
+})
+
+const merged = `intro
+<<<<<<< HEAD
+mine
+||||||| base
+old
+=======
+theirs
+>>>>>>> origin/main
+middle
+<<<<<<< HEAD
+a
+=======
+b
+>>>>>>> origin/main
+`
+
+test('parseConflicts reads diff3 and plain blocks', () => {
+  const conflicts = parseConflicts(merged)
+  assert.equal(conflicts.length, 2)
+  assert.deepEqual([conflicts[0].ours, conflicts[0].base, conflicts[0].theirs], ['mine\n', 'old\n', 'theirs\n'])
+  assert.deepEqual([conflicts[1].ours, conflicts[1].base, conflicts[1].theirs], ['a\n', null, 'b\n'])
+  assert.equal(merged.slice(conflicts[1].start, conflicts[1].end).startsWith('<<<<<<< HEAD\na\n'), true)
+})
+
+test('resolveConflicts replaces each block and keeps the rest', () => {
+  assert.equal(resolveConflicts(merged, ['both', '']), 'intro\nboth\nmiddle\n')
+  assert.throws(() => resolveConflicts(merged, ['one']))
+})
+
+test('a ======= line outside a conflict is text', () => {
+  assert.equal(parseConflicts('a\n=======\nb\n').length, 0)
+})
+
+test('parseWordDiff names the file and keeps words, line ends and hunks', () => {
+  const porcelain = 'diff --git n.md n.md\nindex 8b97c1e..fb257ec 100644\n--- n.md\n+++ n.md\n@@ -1,2 +1,3 @@ some context\n The quick \n-brown\n+red\n  fox\n~\n+New line.\n~\n\\ No newline at end of file\n'
+  assert.deepEqual(parseWordDiff(porcelain), [
+    { kind: 'file', text: 'n.md' },
+    { kind: 'hunk', text: 'Line 1' },
+    { kind: 'same', text: 'The quick ' },
+    { kind: 'del', text: 'brown' },
+    { kind: 'add', text: 'red' },
+    { kind: 'same', text: ' fox' },
+    { kind: 'same', text: '\n' },
+    { kind: 'add', text: 'New line.' },
+    { kind: 'same', text: '\n' },
+  ])
+  assert.deepEqual(parseWordDiff(''), [])
+})
+
+test('parseWordDiff names a rename by its new name', () => {
+  const renamed = 'diff --git old.md new.md\nsimilarity index 69%\nrename from old.md\nrename to new.md\nindex 5ce0b1f..6db308f 100644\n--- old.md\n+++ new.md\n@@ -4 +12 @@\n-a\n+b\n~\n'
+  assert.deepEqual(parseWordDiff(renamed), [
+    { kind: 'file', text: 'new.md' },
+    { kind: 'hunk', text: 'Renamed from old.md' },
+    { kind: 'hunk', text: 'Line 12' },
+    { kind: 'del', text: 'a' },
+    { kind: 'add', text: 'b' },
+    { kind: 'same', text: '\n' },
+  ])
+  assert.deepEqual(parseWordDiff('@@ -1,2 +0,0 @@\n-gone\n~\n')[0], { kind: 'hunk', text: 'Line 1' })
+})
+
+test('parseWordDiff reads several files and never takes a file header for changes', () => {
+  const several = 'diff --git a b.md a b.md\nindex 1..2 100644\n--- a b.md\t\n+++ a b.md\t\n@@ -1 +1 @@\n-x\n+y\n~\ndiff --git fig.png fig.png\nindex 3..4 100644\nBinary files fig.png and fig.png differ\ndiff --git c.md c.md\nindex 5..6 100644\n--- c.md\n+++ c.md\n@@ -3 +3 @@\n+z\n~\n'
+  assert.deepEqual(parseWordDiff(several), [
+    { kind: 'file', text: 'a b.md' },
+    { kind: 'hunk', text: 'Line 1' },
+    { kind: 'del', text: 'x' },
+    { kind: 'add', text: 'y' },
+    { kind: 'same', text: '\n' },
+    { kind: 'file', text: 'fig.png' },
+    { kind: 'same', text: 'Binary file changed\n' },
+    { kind: 'file', text: 'c.md' },
+    { kind: 'hunk', text: 'Line 3' },
+    { kind: 'add', text: 'z' },
+    { kind: 'same', text: '\n' },
+  ])
+})
+
+test('between: what stands between two anchors now', () => {
+  const doc = 'One. A new middle. Three.'
+  assert.equal(between(doc, 'One. ', ' Three.'), 'A new middle.')
+  assert.equal(between(doc, '', ' Three.'), 'One. A new middle.')
+  assert.equal(between(doc, 'One. ', ''), 'A new middle. Three.')
+  assert.equal(between(doc, 'Gone. ', ' Three.'), null)
+  assert.equal(between(doc, 'One. ', ' Gone.'), null)
+  assert.equal(between('a x b a y b', 'a ', ' b', 6), 'y')
+})
+
+test('includeArgs: \\include lines only, not commented out, not \\includegraphics or \\includeonly', () => {
+  const tex = '\\includeonly{a}\n\\include{chapters/a}\n% \\include{chapters/b}\n  \\include{ c.tex } % note\n\\includegraphics{d}\n\\input{e}\n'
+  assert.deepEqual(includeArgs(tex), ['chapters/a', 'c.tex'])
+})
+
+test('fitDiff: short files stay whole, long ones share the rest equally, and none is pushed out', () => {
+  const file = (name: string, length: number) => `diff --git a/${name} b/${name}\n${'+'.padEnd(length, 'x')}\n`
+  const long = file('a.md', 5000), short = file('b.md', 50), longer = file('c.md', 9000)
+  const parts = fitDiff(long + short + longer, 2000 + short.length).split(/^(?=diff --git )/m)
+  assert.equal(parts.length, 3)
+  assert.equal(parts[0], long.slice(0, 1000) + '\n[cut off]\n')
+  assert.equal(parts[1], short)
+  assert.equal(parts[2], longer.slice(0, 1000) + '\n[cut off]\n')
+  assert.equal(fitDiff(long + short, 100000), long + short)
+  assert.equal(fitDiff('', 100), '')
+})
