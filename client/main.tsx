@@ -152,6 +152,8 @@ function App() {
   const layout = { ...LAYOUT, ...storedLayout }
   // shortcut: one list for every project served on this port, so a folder name two projects share closes in both; key it by project if that bites
   const [closed, setClosed] = useStored<string[]>('rl-closed', [])
+  /** A CSS color-scheme: 'light dark' follows the system. */
+  const [scheme, setScheme] = useStored('rl-scheme', 'light dark')
 
   const editorHost = useRef<HTMLDivElement>(null)
   const pdfHost = useRef<HTMLDivElement>(null)
@@ -290,6 +292,14 @@ function App() {
   useEffect(() => {
     document.title = [file.split('/').pop(), server.project.name, 'Redline'].filter(Boolean).join(' · ')
   }, [file, server.project.name])
+  useEffect(() => {
+    document.documentElement.style.colorScheme = scheme
+    const system = matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => editor.current!.setDark(scheme === 'dark' || (scheme === 'light dark' && system.matches))
+    apply()
+    system.addEventListener('change', apply)
+    return () => system.removeEventListener('change', apply)
+  }, [scheme])
   // the open file is always in sight in the tree
   useEffect(() => setClosed((dirs) => dirs.filter((dir) => !file.startsWith(dir))), [file])
 
@@ -463,8 +473,8 @@ function App() {
       <section class="rl-preview" hidden={!previewShown}>
         <div class="rl-pdf" ref={pdfHost} hidden={!showPdf} />
         {isMarkdown && (
-          // sandboxed: scripts in a previewed file do not run
-          <iframe sandbox="" srcdoc={`<style>body{font:16px/1.6 Georgia,serif;max-width:42em;margin:2em auto;padding:0 1.5em;color:#000323}code,pre{font:13px ui-monospace,monospace;background:#f2f5f9}pre{padding:1em;overflow:auto}img{max-width:100%}</style>${marked.parse(doc)}`} />
+          // sandboxed: scripts in a previewed file do not run; as a document of its own it has to be told the scheme
+          <iframe sandbox="" srcdoc={`<style>:root{color-scheme:${scheme}}body{font:16px/1.6 Georgia,serif;max-width:42em;margin:2em auto;padding:0 1.5em;color:light-dark(#000323,#eef1fb);background:light-dark(#fff,#000323)}code,pre{font:13px ui-monospace,monospace;background:light-dark(#f2f5f9,#0a0e35)}pre{padding:1em;overflow:auto}img{max-width:100%}</style>${marked.parse(doc)}`} />
         )}
         {showPdf && !server.build.hasPdf && <p class="rl-empty">{server.build.status === 'failed' ? 'The PDF did not build. Open the errors in the top bar.' : 'Building the PDF…'}</p>}
       </section>
@@ -504,6 +514,8 @@ function App() {
           state={server.merge.question ? { kind: 'merge', question: server.merge.question } : modal}
           server={server}
           close={() => setModal(null)}
+          scheme={scheme}
+          setScheme={setScheme}
           act={act}
           say={say}
           refreshGit={refreshGit}

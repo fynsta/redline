@@ -16,6 +16,9 @@ type Props = {
   state: ModalState
   server: any
   close: () => void
+  /** The CSS color-scheme in use: 'light dark' follows the system. */
+  scheme: string
+  setScheme: (scheme: string) => void
   act: Act
   say: (text: string, error?: boolean) => void
   refreshGit: () => void
@@ -169,7 +172,7 @@ function Diff({ close }: Props) {
   )
 }
 
-function Settings({ server, close, act }: Props) {
+function Settings({ server, close, act, scheme, setScheme }: Props) {
   const [root, setRoot] = useState(server.settings.texRoot)
   const set = (settings: object) => act(() => api('PUT', '/api/settings', settings))
   const select = (key: string, options: [string, string][]) => (
@@ -186,6 +189,12 @@ function Settings({ server, close, act }: Props) {
         <span id="rl-mode">{select('mode', [['suggest', 'Suggested: I accept or reject each one'], ['direct', 'Applied at once, each with a revert']])}</span>
         <label>Model</label>{select('model', same(['fable', 'opus', 'sonnet', 'haiku']))}
         <label>Effort<small>Higher is slower and more thorough</small></label>{select('effort', same(['low', 'medium', 'high', 'xhigh', 'max']))}
+        <label for="rl-scheme">Theme<small>Kept in this browser</small></label>
+        <select id="rl-scheme" value={scheme} onChange={(event) => setScheme(event.currentTarget.value)}>
+          <option value="light dark">Match the system</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
         <label>Root .tex file</label>
         <input value={root} placeholder="detected from \documentclass" onInput={(event) => setRoot(event.currentTarget.value)} onBlur={() => root !== server.settings.texRoot && set({ texRoot: root })} />
         <label class="rl-full"><input type="checkbox" checked={server.settings.precompilePreamble} onChange={(event) => set({ precompilePreamble: event.currentTarget.checked })} /> Faster PDF builds: compile the LaTeX preamble once and reuse it<small>Turn off if the preview ever differs from a normal build</small></label>

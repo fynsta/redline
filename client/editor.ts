@@ -2,7 +2,7 @@
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, WidgetType, keymap, type DecorationSet } from '@codemirror/view'
-import { StreamLanguage } from '@codemirror/language'
+import { HighlightStyle, StreamLanguage, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { markdown } from '@codemirror/lang-markdown'
 import { commonEnds } from '../server/text.ts'
@@ -51,6 +51,13 @@ const marksField = StateField.define<DecorationSet>({
 })
 
 const language = new Compartment()
+const scheme = new Compartment()
+const dark = [
+  // the editor's own dark looks (cursor, search panel, tooltips), with a selection that shows on the dark page
+  EditorView.theme({ '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { background: '#243b80' } }, { dark: true }),
+  // the syntax colours are made for a white page: on a dark one each is mixed with white
+  syntaxHighlighting(HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
+]
 const languageFor = (file: string): Extension => (/\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? StreamLanguage.define(stex) : [])
 
 export function createEditor(
@@ -64,6 +71,7 @@ export function createEditor(
       basicSetup,
       EditorView.lineWrapping,
       language.of([]),
+      scheme.of([]),
       marksField,
       keymap.of([{ key: 'Mod-j', run: (v) => { on.toPdf(v.state.doc.lineAt(v.state.selection.main.head).number); return true } }]),
       EditorView.updateListener.of((update) => {
@@ -85,6 +93,7 @@ export function createEditor(
   return {
     text: () => view.state.doc.toString(),
     focus: () => view.focus(),
+    setDark: (on: boolean) => view.dispatch({ effects: scheme.reconfigure(on ? dark : []) }),
     cursorLine: () => view.state.doc.lineAt(view.state.selection.main.head).number,
     /** Opens another file. */
     open(file: string, text: string) {
