@@ -4,11 +4,100 @@ import { marked } from 'marked'
 import { createEditor, type Mark, type Selection } from './editor.ts'
 import { createPdfPane } from './pdf.ts'
 import { locate, commonEnds } from '../server/text.ts'
-import { api, onEnter, setFlush, type Act } from './api.ts'
+import { api, listDir, onEnter, setFlush, type Act } from './api.ts'
 import { Modal, type ModalState } from './modals.tsx'
 import { ThreadCard } from './thread.tsx'
 
 const SAVE_DELAY_MS = 300
+const MAC = /Mac/.test(navigator.platform)
+
+/** Pane sizes: the side panes in px, `split` as the editor's share of the room it has with the preview. */
+const LAYOUT = { tree: 200, threads: 350, split: 0.5, hideTree: false, hidePreview: false, hideThreads: false }
+const RANGE = { tree: [120, 480], threads: [240, 640], split: [0.15, 0.85] } as const
+type Pane = keyof typeof RANGE
+type Hide = 'hideTree' | 'hidePreview' | 'hideThreads'
+
+/** State kept in the browser across reloads. */
+function useStored<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try { return JSON.parse(localStorage[key]) ?? initial } catch { return initial }
+  })
+  useEffect(() => { localStorage[key] = JSON.stringify(value) }, [value])
+  return [value, setValue] as const
+}
+
+/** The border between two panes. `onDrag` gets the x it should move to, from the pointer or the arrow keys; `at` is where it stands in its range, 0 to 1. */
+function Sash({ area, label, at, onDrag, onReset }: { area: Pane; label: string; at: number; onDrag: (x: number) => void; onReset: () => void }) {
+  return (
+    <div
+      class={`rl-sash rl-sash-${area}`}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={Math.round(at * 100)}
+      tabIndex={0}
+      title="Drag to resize, double-click to reset"
+      onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId) }}
+      onPointerMove={(event) => event.currentTarget.hasPointerCapture(event.pointerId) && onDrag(event.clientX)}
+      onDblClick={onReset}
+      onKeyDown={(event) => {
+        const step = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0
+        if (!step) return
+        event.preventDefault()
+        const box = event.currentTarget.getBoundingClientRect()
+        onDrag(box.left + box.width / 2 + step)
+      }}
+    />
+  )
+}
+
+type TreeProps = { file: string; counts: Map<string, number>; closed: string[]; toggle: (dir: string) => void; open: (path: string) => void }
+
+/** A file of the tree. `hide` is how much of its path the folders above it already show. */
+function FileRow({ path, hide, depth, file, counts, open }: { path: string; hide: number; depth: number } & TreeProps) {
+  const slash = path.lastIndexOf('/') + 1
+  return (
+    <button class={path === file ? 'on' : ''} aria-current={path === file} style={{ paddingLeft: `${8 + depth * 14}px` }} onClick={() => open(path)} title={path}>
+      <span class="rl-name"><span class="rl-dir">{path.slice(hide, slash)}</span>{path.slice(slash)}</span>
+      {counts.get(path) && <b>{counts.get(path)}</b>}
+    </button>
+  )
+}
+
+/** What is in `dir`, folders first. A closed folder shows how many open threads are inside it. */
+function Folder({ paths, dir, depth, ...tree }: { paths: string[]; dir: string; depth: number } & TreeProps) {
+  const { folders, files } = listDir(paths, dir)
+  return (
+    <>
+      {folders.map(([folder, inside]) => {
+        const shut = tree.closed.includes(folder)
+        const count = inside.reduce((sum, path) => sum + (tree.counts.get(path) ?? 0), 0)
+        return (
+          <>
+            <button class="rl-folder" aria-expanded={!shut} style={{ paddingLeft: `${8 + depth * 14}px` }} onClick={() => tree.toggle(folder)}>
+              <span class="rl-name">{folder.slice(dir.length, -1)}</span>
+              {shut && count > 0 && <b>{count}</b>}
+            </button>
+            {!shut && <Folder {...tree} paths={inside} dir={folder} depth={depth + 1} />}
+          </>
+        )
+      })}
+      {files.map((path) => <FileRow {...tree} path={path} hide={dir.length} depth={depth} />)}
+    </>
+  )
+}
+
+/** A top bar button that shows or hides a pane; the bar in its icon stands where the pane does. */
+function PaneToggle({ label, x, shown, disabled, toggle }: { label: string; x: number; shown: boolean; disabled?: boolean; toggle: () => void }) {
+  return (
+    <button class="rl-pane" aria-pressed={shown} aria-label={label} title={`${shown ? 'Hide' : 'Show'} ${label}`} disabled={disabled} onClick={toggle}>
+      <svg viewBox="0 0 16 12" width="16" height="12" aria-hidden="true">
+        <rect x=".5" y=".5" width="15" height="11" rx="2" fill="none" stroke="currentColor" />
+        <rect x={x} y="2" width="3.5" height="8" rx="1" fill="currentColor" />
+      </svg>
+    </button>
+  )
+}
 
 const EMPTY = {
   project: { name: '', git: false, superproject: null },
@@ -57,9 +146,17 @@ function App() {
   const [showResolved, setShowResolved] = useState(false)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState('')
+  const [offline, setOffline] = useState(false)
+  const [filter, setFilter] = useState('')
+  const [storedLayout, setLayout] = useStored('rl-layout', LAYOUT)
+  const layout = { ...LAYOUT, ...storedLayout }
+  // shortcut: one list for every project served on this port, so a folder name two projects share closes in both; key it by project if that bites
+  const [closed, setClosed] = useStored<string[]>('rl-closed', [])
 
   const editorHost = useRef<HTMLDivElement>(null)
   const pdfHost = useRef<HTMLDivElement>(null)
+  const finder = useRef<HTMLInputElement>(null)
+  const composer = useRef<HTMLTextAreaElement>(null)
   const editor = useRef<ReturnType<typeof createEditor>>(undefined)
   const pdf = useRef<ReturnType<typeof createPdfPane>>(undefined)
   const current = useRef('')
@@ -84,8 +181,20 @@ function App() {
     clearTimeout(saveTimer.current)
     if (!dirty.current) return
     dirty.current = false
-    await api('PUT', '/api/file', { path: current.current, text: editor.current!.text() })
+    try {
+      await api('PUT', '/api/file', { path: current.current, text: editor.current!.text() })
+    } catch (error) {
+      // still unsaved: the next change sent to the server, or the server coming back, tries again
+      dirty.current = true
+      throw error
+    }
   }
+  /** Shows a pane if it is hidden and puts the keyboard in its input. */
+  const reach = (hide: Hide, input: { current: HTMLElement | null }) => {
+    setLayout((l) => ({ ...l, [hide]: false }))
+    setTimeout(() => input.current?.focus())
+  }
+  const togglePane = (hide: Hide) => setLayout((l) => ({ ...l, [hide]: !l[hide] }))
 
   const openFile = async (path: string, then?: (e: ReturnType<typeof createEditor>) => void) => {
     if (path !== current.current) {
@@ -138,9 +247,25 @@ function App() {
       toPdf: (line) => showInPdf(line),
     })
 
+    const onKey = (event: KeyboardEvent) => {
+      if (!(MAC ? event.metaKey : event.ctrlKey) || event.shiftKey) return
+      // with Alt held the key is another character, so that one goes by its place on the keyboard
+      const key = event.altKey ? event.code : event.key.toLowerCase()
+      if (key === 'KeyM') reach('hideThreads', composer)
+      else if (key === 'p') reach('hideTree', finder)
+      else if (key === 'b') togglePane('hideTree')
+      else return
+      event.preventDefault()
+    }
+    addEventListener('keydown', onKey)
+
     const events = new EventSource('/api/events')
-    // a restarted server has forgotten which chapter is in view
-    events.addEventListener('open', () => current.current && api('POST', '/api/focus', { file: current.current }).catch(() => {}))
+    events.addEventListener('error', () => setOffline(true))
+    events.addEventListener('open', () => {
+      setOffline(false)
+      // a restarted server has forgotten which chapter is in view; this also saves what could not be saved without it
+      if (current.current) api('POST', '/api/focus', { file: current.current }).catch(() => {})
+    })
     events.addEventListener('state', (event) => setServer(JSON.parse((event as MessageEvent).data)))
     let gitTimer: number
     events.addEventListener('file', (event) => {
@@ -159,8 +284,14 @@ function App() {
       const first = tree.includes(wanted) ? wanted : (root ?? tree[0])
       if (first) openFile(first)
     })
-    return () => events.close()
+    return () => { events.close(); removeEventListener('keydown', onKey) }
   }, [])
+
+  useEffect(() => {
+    document.title = [file.split('/').pop(), server.project.name, 'Redline'].filter(Boolean).join(' · ')
+  }, [file, server.project.name])
+  // the open file is always in sight in the tree
+  useEffect(() => setClosed((dirs) => dirs.filter((dir) => !file.startsWith(dir))), [file])
 
   const doc = useMemo(() => editor.current?.text() ?? '', [docVersion, file])
   const threads: any[] = server.threads
@@ -185,6 +316,34 @@ function App() {
   useEffect(() => { refreshGit() }, [server.merge.question])
 
   const showPdf = isTex(file)
+  const isMarkdown = /\.(md|markdown)$/i.test(file)
+  const hasPreview = showPdf || isMarkdown
+  const previewShown = hasPreview && !layout.hidePreview
+  // the side panes never take the editor's whole room in a narrow window
+  const side = (hidden: boolean, width: number) => (hidden ? '0' : `min(${width}px, 40vw)`)
+  const columns = `${side(layout.hideTree, layout.tree)} minmax(0, ${previewShown ? layout.split : 1}fr) minmax(0, ${previewShown ? 1 - layout.split : 0}fr) ${side(layout.hideThreads, layout.threads)}`
+  const sash = (pane: Pane, label: string, size: (x: number) => number) => {
+    const [min, max] = RANGE[pane]
+    return (
+      <Sash
+        area={pane}
+        label={label}
+        at={(layout[pane] - min) / (max - min)}
+        onDrag={(x) => setLayout((l) => ({ ...l, [pane]: Math.min(Math.max(size(x), min), max) }))}
+        onReset={() => setLayout((l) => ({ ...l, [pane]: LAYOUT[pane] }))}
+      />
+    )
+  }
+  const counts = new Map<string, number>()
+  for (const thread of threads) if (thread.status === 'open') counts.set(thread.file, (counts.get(thread.file) ?? 0) + 1)
+  const matches = filter ? files.filter((path) => path.toLowerCase().includes(filter.toLowerCase())) : []
+  const tree: TreeProps = {
+    file,
+    counts,
+    closed,
+    toggle: (dir) => setClosed((dirs) => (dirs.includes(dir) ? dirs.filter((d) => d !== dir) : [...dirs, dir])),
+    open: (path) => act(() => openFile(path)),
+  }
   const visible = threads
     .filter((t) => showResolved || t.status === 'open')
     .map((t) => ({ ...t, at: t.file === file && t.quote ? locate(doc, t.quote, t.pos) : -1 }))
@@ -233,12 +392,13 @@ function App() {
   }
 
   return (
-    <div class={`rl-app ${showPdf || /\.(md|markdown)$/i.test(file) ? '' : 'rl-nopreview'}`}>
+    <div class="rl-app" style={{ gridTemplateColumns: columns }}>
       <header class="rl-top">
         <h1>Redline</h1>
         <span class="rl-project">{server.project.name}</span>
         <button onClick={() => setModal({ kind: 'review', file, ...scope })} disabled={!file}>Review{scope.quote ? ' selection' : ' file'}</button>
         <span class="rl-grow" />
+        {offline && <span class="rl-chip rl-build-failed" role="status">Offline · edits save when Redline is back</span>}
         {working > 0 && (
           <span class="rl-chip rl-working" title={server.jobs.map((j: any) => `${j.label}: ${j.activity.at(-1) ?? 'starting'}`).join('\n')}>
             <i class="rl-spin" /> {server.jobs[0] ? `${server.jobs[0].label}${server.jobs[0].activity.at(-1) ? ` · ${server.jobs[0].activity.at(-1)}` : ''}` : `${server.load.running} running${server.load.queued ? ` · ${server.load.queued} queued` : ''}`}
@@ -258,25 +418,34 @@ function App() {
             <button class="rl-primary" onClick={land} disabled={!!busy}>Land</button>
           </>
         )}
+        <PaneToggle label={`files (${MAC ? '⌘' : 'Ctrl+'}B)`} x={2} shown={!layout.hideTree} toggle={() => togglePane('hideTree')} />
+        <PaneToggle label="preview" x={7.5} shown={previewShown} disabled={!hasPreview} toggle={() => togglePane('hidePreview')} />
+        <PaneToggle label="threads" x={10.5} shown={!layout.hideThreads} toggle={() => togglePane('hideThreads')} />
         <button onClick={() => setModal({ kind: 'settings' })}>Settings</button>
       </header>
 
-      <nav class="rl-tree">
-        {files.map((path) => {
-          const count = threads.filter((t) => t.file === path && t.status === 'open').length
-          const slash = path.lastIndexOf('/') + 1
-          return (
-            <button class={path === file ? 'on' : ''} onClick={() => act(() => openFile(path))} title={path}>
-              <span class="rl-dir">{path.slice(0, slash)}</span>{path.slice(slash)}
-              {count > 0 && <b>{count}</b>}
-            </button>
-          )
-        })}
+      <nav class="rl-tree" hidden={layout.hideTree}>
+        <input
+          ref={finder}
+          class="rl-find"
+          type="search"
+          placeholder={`Find file (${MAC ? '⌘' : 'Ctrl+'}P)`}
+          aria-label="Find file"
+          value={filter}
+          onInput={(event) => setFilter(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && matches[0]) act(() => openFile(matches[0], (e) => e.focus()))
+            if (event.key === 'Enter' || event.key === 'Escape') setFilter('')
+            if (event.key === 'Escape') editor.current!.focus()
+          }}
+        />
+        {filter ? matches.map((path) => <FileRow {...tree} path={path} hide={0} depth={0} />) : <Folder {...tree} paths={files} dir="" depth={0} />}
+        {filter && !matches.length && <p class="rl-hint">No file matches.</p>}
       </nav>
 
       <main class="rl-editor">
         <div class="rl-filebar">
-          <span>{file}</span>
+          <span class="rl-path">{file}</span>
           <span class="rl-grow" />
           {showPdf && server.build.canChapter && (
             <button
@@ -291,20 +460,21 @@ function App() {
         <div class="rl-cm" ref={editorHost} />
       </main>
 
-      <section class="rl-preview">
+      <section class="rl-preview" hidden={!previewShown}>
         <div class="rl-pdf" ref={pdfHost} hidden={!showPdf} />
-        {!showPdf && /\.(md|markdown)$/i.test(file) && (
+        {isMarkdown && (
           // sandboxed: scripts in a previewed file do not run
           <iframe sandbox="" srcdoc={`<style>body{font:16px/1.6 Georgia,serif;max-width:42em;margin:2em auto;padding:0 1.5em;color:#000323}code,pre{font:13px ui-monospace,monospace;background:#f2f5f9}pre{padding:1em;overflow:auto}img{max-width:100%}</style>${marked.parse(doc)}`} />
         )}
         {showPdf && !server.build.hasPdf && <p class="rl-empty">{server.build.status === 'failed' ? 'The PDF did not build. Open the errors in the top bar.' : 'Building the PDF…'}</p>}
       </section>
 
-      <aside class="rl-threads">
+      <aside class="rl-threads" hidden={layout.hideThreads}>
         <div class="rl-composer">
           <div class="rl-scope">{scope.quote ? <>On <q>{scope.quote.slice(0, 90)}{scope.quote.length > 90 ? '…' : ''}</q></> : `On ${file || 'no file'}`}</div>
           <textarea
-            placeholder="Comment to start a thread with the AI"
+            ref={composer}
+            placeholder={`Comment to start a thread with the AI (${MAC ? '⌘⌥' : 'Ctrl+Alt+'}M)`}
             value={draft}
             onInput={(event) => setDraft(event.currentTarget.value)}
             onKeyDown={onEnter(sendComment)}
@@ -319,7 +489,15 @@ function App() {
         {visible.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} active={thread.id === active} otherFile={thread.file !== file} onFocus={() => focusThread(thread)} change={(edit) => changeEdit(thread, edit)} act={act} />
         ))}
+        {!visible.length && <p class="rl-hint">{threads.length ? 'Every thread is resolved.' : 'Select a passage and comment on it, or let the AI review the file.'}</p>}
       </aside>
+
+      {!layout.hideTree && sash('tree', 'Width of the file list', Math.round)}
+      {previewShown && sash('split', 'Editor and preview', (x) => {
+        const left = editorHost.current!.getBoundingClientRect().left
+        return (x - left) / (pdfHost.current!.parentElement!.getBoundingClientRect().right - left)
+      })}
+      {!layout.hideThreads && sash('threads', 'Width of the threads', (x) => Math.round(innerWidth - x))}
 
       {(modal || server.merge.question) && (
         <Modal

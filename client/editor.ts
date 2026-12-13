@@ -84,6 +84,7 @@ export function createEditor(
 
   return {
     text: () => view.state.doc.toString(),
+    focus: () => view.focus(),
     cursorLine: () => view.state.doc.lineAt(view.state.selection.main.head).number,
     /** Opens another file. */
     open(file: string, text: string) {

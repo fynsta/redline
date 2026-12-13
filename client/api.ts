@@ -18,4 +18,19 @@ export const onEnter = (send: () => void) => (event: KeyboardEvent) => {
   if (!event.repeat) send()
 }
 
+/** What a folder of the file tree shows: its subfolders, each with every path below it, and its own files. `dir` is '' or ends in '/', and starts every path. */
+export function listDir(paths: string[], dir = '') {
+  const folders = new Map<string, string[]>()
+  const files: string[] = []
+  for (const path of paths) {
+    const slash = path.indexOf('/', dir.length)
+    if (slash < 0) files.push(path)
+    else {
+      const folder = path.slice(0, slash + 1)
+      folders.set(folder, [...(folders.get(folder) ?? []), path])
+    }
+  }
+  return { folders: [...folders], files }
+}
+
 export type Act =<T>(work: () => Promise<T>) => Promise<T | undefined>

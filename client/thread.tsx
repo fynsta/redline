@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { api, onEnter, type Act } from './api.ts'
 import { commonEnds } from '../server/text.ts'
 
@@ -47,6 +47,9 @@ function Steps({ lines }: { lines: string[] }) {
 
 export function ThreadCard({ thread, active, otherFile, onFocus, change, act }: { thread: any; active: boolean; otherFile: boolean; onFocus: () => void; change: (edit: any) => void; act: Act }) {
   const [reply, setReply] = useState('')
+  const card = useRef<HTMLElement>(null)
+  // a thread picked in the text may be far down the list
+  useEffect(() => { if (active) card.current!.scrollIntoView({ block: 'nearest' }) }, [active])
   const setStatus = (status: string) => act(() => api('POST', '/api/thread', { thread: thread.id, status }))
   // a reply that failed to send stays in the box
   const sendReply = () => act(() => api('POST', '/api/reply', { thread: thread.id, text: reply })).then((sent) => sent && setReply(''))
@@ -61,7 +64,7 @@ export function ThreadCard({ thread, active, otherFile, onFocus, change, act }: 
   const edits = (turn?: number) => thread.edits.filter((e: any) => e.turn === turn).map((edit: any) => <EditRow key={edit.id} thread={thread} edit={edit} change={change} act={act} />)
 
   return (
-    <article class={`rl-thread ${active ? 'rl-active' : ''} rl-${thread.status}`} onClick={onFocus}>
+    <article ref={card} class={`rl-thread ${active ? 'rl-active' : ''} rl-${thread.status}`} onClick={onFocus}>
       <div class="rl-anchorline">
         {otherFile && <span class="rl-file">{thread.file}</span>}
         {thread.quote ? <q>{thread.quote.slice(0, 120)}{thread.quote.length > 120 ? '…' : ''}</q> : <span class="rl-file">Whole file</span>}
