@@ -32,14 +32,16 @@ type Props = {
   open: (path: string, line?: number) => void
 }
 
-function Review({ state, close, act }: Props & { state: { kind: 'review'; file: string; quote: string | null; pos: number } }) {
+function Review({ state, server, close, act }: Props & { state: { kind: 'review'; file: string; quote: string | null; pos: number } }) {
   const [instruction, setInstruction] = useState('')
-  const start = () => act(() => api('POST', '/api/review', { file: state.file, quote: state.quote, pos: state.pos, instruction })).then(close)
+  const [changes, setChanges] = useState(false)
+  const start = () => act(() => api('POST', '/api/review', { file: state.file, quote: state.quote, pos: state.pos, instruction, changes })).then(close)
   return (
     <>
       <h2>Review {state.quote ? 'the selection' : state.file}</h2>
       <p>The AI reads the text and leaves each point as its own thread, with a proposed change where it has one.</p>
       <textarea autofocus placeholder="What to look for (optional), e.g. check against the writing guide, tighten, find unclear claims" value={instruction} onInput={(event) => setInstruction(event.currentTarget.value)} />
+      {server.project.git && <label><input type="checkbox" checked={changes} onChange={(event) => setChanges(event.currentTarget.checked)} /> Only what changed in {state.file} since the last commit</label>}
       <div class="rl-row"><span class="rl-grow" /><button onClick={close}>Cancel</button><button class="rl-primary" onClick={start}>Start review</button></div>
     </>
   )

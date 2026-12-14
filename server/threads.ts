@@ -414,13 +414,18 @@ export function reply(threadId: string, text: string) {
   startTurn(thread, `Thread ${thread.id} on ${thread.file}${passage(thread)}${history}${edits ? `\nYour edits so far in this thread:\n${edits}` : ''}\n\nThe user writes:\n${text}`)
 }
 
-export function review(file: string, quote: string | null, pos: number, instruction: string): Thread {
+/** `changes`: review only what this diff against the last commit changed in the file. */
+export function review(file: string, quote: string | null, pos: number, instruction: string, changes?: string): Thread {
   readText(file)
+  if (changes !== undefined && !changes.trim()) throw new Error(`No changes in ${file} since the last commit`)
   const thread = newThread(file, quote, pos, 'user')
-  thread.messages.push({ role: 'user', text: `Review: ${instruction || 'what would most improve this text?'}`, at: now() })
+  thread.messages.push({ role: 'user', text: `Review${changes ? ' changes' : ''}: ${instruction || 'what would most improve this text?'}`, at: now() })
+  const scope = changes
+    ? `\n\nReview only what the user changed in it since the last commit, shown here as a diff (lines starting with "-" were removed, with "+" added; long diffs are cut off where marked):\n<diff>\n${changes}</diff>\nComment on the changed text as it reads now, and quote it from the file, not from the diff.`
+    : ''
   startTurn(
     thread,
-    `Thread ${thread.id}: review ${file}${passage(thread)}\n\n${instruction || 'Point out what would most improve the text.'}\n\nReturn each point as an entry in "comments", with the change you propose for it. "reply" is a one-line summary; leave the top-level "edits" empty.`,
+    `Thread ${thread.id}: review ${file}${passage(thread)}${scope}\n\n${instruction || 'Point out what would most improve the text.'}\n\nReturn each point as an entry in "comments", with the change you propose for it. "reply" is a one-line summary; leave the top-level "edits" empty.`,
   )
   return thread
 }

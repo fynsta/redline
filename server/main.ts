@@ -28,7 +28,8 @@ const routes: Record<string, Handler> = {
   },
 
   'POST /api/comment': ({ file, quote, pos, text }) => threads.comment(file, quote, pos, text).id,
-  'POST /api/review': ({ file, quote, pos, instruction }) => threads.review(file, quote, pos, instruction).id,
+  'POST /api/review': async ({ file, quote, pos, instruction, changes }) =>
+    threads.review(file, quote, pos, instruction, changes ? await git.fileChanges(file) : undefined).id,
   'POST /api/reply': ({ thread, text }) => threads.reply(thread, text),
   'POST /api/threads': ({ threads: ids, action }) => threads.bulk(ids, action),
   'POST /api/stop': ({ thread }) => threads.stop(thread),

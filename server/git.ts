@@ -9,6 +9,7 @@ import { parseConflicts, resolveConflicts, fitDiff } from './text.ts'
 import { project, state, merge, withJob, changed, abs } from './store.ts'
 
 const DIFF_CHARS_FOR_MESSAGE = 40000
+const DIFF_CHARS_FOR_REVIEW = 40000
 const LOG_COMMITS = 1000
 
 export function git(args: string[], cwd = project.gitRoot!, env?: NodeJS.ProcessEnv): Promise<string> {
@@ -80,6 +81,12 @@ async function worktreeDiff(run: (command: string[], env: NodeJS.ProcessEnv) => 
 
 /** The plain diff of `files`, for the AI that drafts the commit message. */
 const diff = (files: string[]) => worktreeDiff((command, env) => git([...command, '--', ...files], undefined, env))
+
+/** What the working tree changes in project file `file` against the last commit, for a review; '' when nothing. */
+export async function fileChanges(file: string) {
+  abs(file)
+  return fitDiff(await diff([inRepo(file)]), DIFF_CHARS_FOR_REVIEW)
+}
 
 /** The word diff for the Changes dialog. With `from`, what the commits since that one changed: what a pull brought in. */
 export const changes = (from?: string) => (from ? wordDiff(['diff', commitId(from), 'HEAD']) : worktreeDiff((command, env) => wordDiff(command, [], env)))

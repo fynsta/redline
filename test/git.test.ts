@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { project } from '../server/store.ts'
-import { changes, compare, draftMessage, log, pull } from '../server/git.ts'
+import { changes, compare, draftMessage, fileChanges, log, pull } from '../server/git.ts'
 import { parseWordDiff, reverseDiff } from '../server/text.ts'
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd, encoding: 'utf8' })
@@ -99,4 +99,18 @@ test('pull: says where the branch stood before, so what came in can be shown', a
   assert.deepEqual(filesIn(await changes(result.from)), ['b.md'])
   // nothing new: nothing to show
   assert.equal((await pull()).from, undefined)
+})
+
+test('fileChanges: what one file changes against the last commit, also when never added, and nothing for an unchanged file', async (t) => {
+  const { root, run } = repo(t)
+  fs.writeFileSync(path.join(root, 'same.md'), 'same\n')
+  run('add', 'same.md')
+  run('commit', '-q', '-m', 'same')
+  const a = await fileChanges('a.md')
+  assert.match(a, /^-one$/m)
+  assert.match(a, /^\+two$/m)
+  assert.doesNotMatch(a, /fresh/)
+  assert.match(await fileChanges('new.md'), /^\+fresh$/m)
+  assert.equal(await fileChanges('same.md'), '')
+  await assert.rejects(fileChanges('../outside.md'), /Outside the project/)
 })
