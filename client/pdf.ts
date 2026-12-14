@@ -82,5 +82,14 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
       holder.append(flash)
       setTimeout(() => flash.remove(), 1500)
     },
+    /** The point in view where `goto` puts a line, in the middle of its page: the page and PDF points from its top left. */
+    spot() {
+      const top = container.scrollTop + container.clientHeight / 3
+      const holder = [...container.querySelectorAll<HTMLElement>('.rl-page')].findLast((page, index) => !index || page.offsetTop <= top)
+      if (!holder) return null
+      // between two pages: the end of the upper one
+      const y = Math.min(Math.max(top - holder.offsetTop, 0), holder.offsetHeight)
+      return { page: Number(holder.dataset.page), x: holder.offsetWidth / 2 / scale, y: y / scale }
+    },
   }
 }

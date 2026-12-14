@@ -40,6 +40,9 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-sash-tree { grid-area: tree; justify-self: end; }
 .rl-sash-split { grid-area: preview; justify-self: start; }
 .rl-sash-threads { grid-area: threads; justify-self: start; }
+/* the jumps between source and PDF sit on the border they cross, over its sash */
+.rl-jump { grid-area: preview; justify-self: start; align-self: center; z-index: 6; display: grid; gap: 4px; transform: translateX(-50%); }
+.rl-jump button { width: 22px; height: 22px; padding: 0; border-radius: 50%; line-height: 1; color: var(--muted); }
 .rl-top { grid-area: top; display: flex; gap: 6px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .rl-top button { border-color: transparent; }
 .rl-top .rl-primary { border-color: var(--ink); margin: 0 4px; padding: 4px 16px; }

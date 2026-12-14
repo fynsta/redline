@@ -238,6 +238,12 @@ function App() {
       if (spot?.page) pdf.current!.goto(spot.page, spot.y)
       else if (!quiet) say('No PDF position for this line')
     })
+  /** Opens the source behind a point of the PDF (PDF points from the top left of `page`). */
+  const showInSource = (page: number, x: number, y: number) =>
+    act(async () => {
+      const source = await api('POST', '/api/pdf-to-source', { page, x, y })
+      if (source?.file) await openFile(source.file, (e) => e.revealLine(source.line))
+    })
   /** Takes the open file's content from disk, unless there is unsaved typing. */
   const reload = async (path: string) => {
     // shortcut: unsaved typing wins over a change on disk in the same 0.7 s; merge them if that ever bites
@@ -250,12 +256,7 @@ function App() {
 
   useEffect(() => {
     setFlush(save)
-    pdf.current = createPdfPane(pdfHost.current!, (page, x, y) =>
-      act(async () => {
-        const source = await api('POST', '/api/pdf-to-source', { page, x, y })
-        if (source?.file) await openFile(source.file, (e) => e.revealLine(source.line))
-      }),
-    )
+    pdf.current = createPdfPane(pdfHost.current!, showInSource)
     editor.current = createEditor(editorHost.current!, {
       edit: () => {
         dirty.current = true
@@ -499,7 +500,6 @@ function App() {
               PDF: {server.settings.chapterOnly ? 'chapter only' : 'whole document'}
             </button>
           )}
-          {showPdf && <button onClick={() => editor.current && showInPdf(editor.current.cursorLine())} title="Show the cursor's line in the PDF (Cmd+J). Double-click the PDF to jump back.">Show in PDF</button>}
         </div>
         <div class="rl-cm" ref={editorHost} />
       </main>
@@ -548,6 +548,12 @@ function App() {
         return (x - left) / (pdfHost.current!.parentElement!.getBoundingClientRect().right - left)
       })}
       {!layout.hideThreads && sash('threads', 'Width of the threads', (x) => Math.round(innerWidth - x))}
+      {previewShown && showPdf && server.build.hasPdf && (
+        <div class="rl-jump">
+          <button onClick={() => showInPdf(editor.current!.cursorLine())} aria-label="Show the cursor's line in the PDF" title={`Show the cursor's line in the PDF (${MAC ? '⌘' : 'Ctrl+'}J)`}>→</button>
+          <button onClick={() => { const spot = pdf.current!.spot(); if (spot) showInSource(spot.page, spot.x, spot.y) }} aria-label="Show the PDF's place in the source" title="Show the PDF's place in the source (or double-click the PDF)">←</button>
+        </div>
+      )}
 
       {(modal || server.merge.question) && (
         <Modal
