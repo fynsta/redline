@@ -194,6 +194,46 @@ export function revertEdit(edit: Edit) {
   delete edit.at
 }
 
+/** After the user's word on its edits: a thread with an edit waiting is open; with none, done, unless an answer is still due. */
+function settle(thread: Thread) {
+  if (thread.edits.some((edit) => edit.status === 'proposed')) thread.status = 'open'
+  else if (!thread.run && !thread.asked) thread.status = 'resolved'
+}
+
+/** The user's word on one edit. */
+export function decide(thread: Thread, edit: Edit, action: 'accept' | 'revert' | 'reject' | 'reopen') {
+  if (action === 'accept') applyEdit(thread, edit)
+  else if (action === 'revert') revertEdit(edit)
+  else if (action === 'reject') edit.status = 'rejected'
+  else if (action === 'reopen') edit.status = 'proposed'
+  else throw new Error(`No action ${action}`)
+  settle(thread)
+}
+
+/** One action on many threads. 'accept' applies every waiting edit; `failed` are those that no longer fit their text. */
+export function bulk(ids: string[], action: 'accept' | 'resolve' | 'reopen' | 'delete'): { failed: string[] } {
+  const failed: string[] = []
+  try {
+    for (const { thread } of ids.map((id) => find(id))) {
+      if (action === 'accept') {
+        for (const edit of thread.edits.filter((e) => e.status === 'proposed')) {
+          try { applyEdit(thread, edit) } catch { failed.push(edit.id) }
+        }
+        settle(thread)
+      } else if (action === 'delete') {
+        // its answer would otherwise still arrive, and a review's would open new threads
+        halt(thread)
+        state.threads.splice(state.threads.indexOf(thread), 1)
+      } else if (action === 'resolve') thread.status = 'resolved'
+      else if (action === 'reopen') thread.status = 'open'
+      else throw new Error(`No action ${action}`)
+    }
+  } finally {
+    changed()
+  }
+  return { failed }
+}
+
 /** `hold`: leave the edits as proposals even where they would be applied at once. */
 function addEdits(thread: Thread, edits: { file: string; old: string; new: string }[], hold: boolean) {
   for (const proposed of edits) {
@@ -252,6 +292,7 @@ function ingest(thread: Thread, output: any, broken: string) {
   const warning = broken ? `With these edits a test build of the document fails:\n${broken}` : undefined
   thread.messages.push({ role: 'ai', text: output.reply, at: now(), steps: thread.activity, warning })
   thread.activity = []
+  delete thread.asked
   addEdits(thread, output.edits ?? [], !!broken)
   for (const comment of output.comments ?? []) {
     let file: string
@@ -264,12 +305,43 @@ function ingest(thread: Thread, output: any, broken: string) {
   }
 }
 
+/** The turn each working thread is in, to stop it by. */
+const turns = new Map<string, AbortController>()
+
+function halt(thread: Thread) {
+  turns.get(thread.id)?.abort()
+  turns.delete(thread.id)
+}
+
+/** Ends a thread's turn, running or waiting, without an answer. */
+export function stop(threadId: string) {
+  const { thread } = find(threadId)
+  halt(thread)
+  thread.run = null
+  thread.activity = []
+  changed()
+}
+
+/** Sends again the turn that failed, was stopped, or was cut off when Redline quit. */
+export function retry(threadId: string) {
+  const { thread } = find(threadId)
+  if (thread.run) throw new Error('This thread is still working')
+  if (!thread.asked) throw new Error('Nothing to retry')
+  thread.status = 'open'
+  startTurn(thread, thread.asked)
+}
+
 function startTurn(thread: Thread, prompt: string) {
+  const turn = new AbortController()
+  turns.set(thread.id, turn)
   thread.run = 'queued'
   thread.activity = []
+  thread.asked = prompt
   delete thread.error
   changed()
   const job = async () => {
+    // shortcut: a stopped turn keeps its place in the queue and counts as waiting until its slot comes; take it out of the queue if that count misleads
+    if (turn.signal.aborted) return
     let session = state.sessions[thread.file]
     if (!session || session.turns >= TURNS_PER_SESSION || session.system !== SYSTEM_ID) session = state.sessions[thread.file] = { id: randomUUID(), turns: 0, system: SYSTEM_ID }
     try {
@@ -290,6 +362,7 @@ function startTurn(thread: Thread, prompt: string) {
           sessionId: session.id,
           resume: session.turns > 0,
           onActivity: (line) => step(thread, line),
+          signal: turn.signal,
         })
         session.turns++
         return output
@@ -303,17 +376,22 @@ function startTurn(thread: Thread, prompt: string) {
         output = await ask(`Redline test-built the document with your edits in place. The build fails with errors it does not have without them:\n${broken}\n\nLine numbers count in the file as it reads with your edits. Answer again in full: the same reply and comments, with edits that build.`)
         broken = await breaks(thread, output)
       }
+      // stopped during a test build, which runs to its end
+      turn.signal.throwIfAborted()
       ingest(thread, output, broken)
     } catch (error: any) {
-      thread.error = error.message
-      // a failed run may leave the session unusable: the next turn starts a fresh one
+      // a failed or stopped run may leave the session unusable: the next turn starts a fresh one
       delete state.sessions[thread.file]
+      // stopped: the thread has moved on, perhaps into its next turn
+      if (turn.signal.aborted) return
+      thread.error = error.message
     }
+    turns.delete(thread.id)
     thread.run = null
     changed()
   }
   // the slot is freed after the job's own last update
-  enqueue(thread.file, job, () => { thread.run = 'running'; changed(false) }).finally(() => changed(false))
+  enqueue(thread.file, job, () => { if (!turn.signal.aborted) { thread.run = 'running'; changed(false) } }).finally(() => changed(false))
 }
 
 const passage = (thread: Thread) => (thread.quote ? `, on this passage:\n<passage>\n${thread.quote}\n</passage>` : ' (the whole file)')

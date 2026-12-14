@@ -19,7 +19,7 @@ button, select, input, textarea { font: inherit; color: inherit; }
 button { border: 1px solid var(--line); background: var(--bg); border-radius: 7px; padding: 4px 11px; cursor: pointer; transition: background .12s, border-color .12s; }
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: .4; cursor: default; }
-button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:focus-visible, .rl-thread:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .rl-primary { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 550; }
 .rl-primary:hover:not(:disabled) { background: light-dark(#000, #fff); }
 .rl-danger { color: var(--red); border-color: light-dark(#f1b5ae, #7a2a24); }
@@ -114,6 +114,12 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-thread:hover { border-color: light-dark(#cfd2d8, #343c80); }
 .rl-thread.rl-active { border-color: var(--mark-on); box-shadow: 0 0 0 3px var(--mark), 0 4px 14px #00000014; }
 .rl-thread.rl-resolved { opacity: .55; }
+/* a thread that is not picked: its passage, its last message on one line, and what waits in it */
+.rl-last { position: relative; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rl-badges { gap: 10px; margin-top: 4px; }
+.rl-badges:empty, .rl-bulk:empty { display: none; }
+.rl-wait { font-size: 12px; font-weight: 600; color: var(--green); }
+.rl-bulk { margin: 0 0 10px; }
 .rl-anchorline { font-size: 12px; color: var(--muted); border-left: 3px solid var(--mark-on); padding-left: 8px; margin-bottom: 8px; }
 .rl-anchorline q { quotes: none; font-style: italic; }
 .rl-file { font-weight: 600; margin-right: 6px; font-size: 12px; color: var(--muted); }
@@ -125,7 +131,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-steps summary { width: fit-content; cursor: pointer; }
 .rl-steps summary:hover { color: var(--ink); }
 .rl-steps ol { margin: 4px 0 0; padding-left: 22px; }
-.rl-live .rl-now { color: var(--accent); }
+.rl-live .rl-now, .rl-badges .rl-now { color: var(--accent); font-size: 12px; }
 .rl-reply { margin-top: 10px; }
 /* grows with the text where the browser can; elsewhere it stays two rows and scrolls */
 .rl-reply textarea { display: block; min-height: 0; max-height: 40vh; resize: none; field-sizing: content; }

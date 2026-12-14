@@ -162,6 +162,7 @@ function App() {
   const [gitStatus, setGitStatus] = useState<any>(null)
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null)
   const [showResolved, setShowResolved] = useState(false)
+  const [thisFile, setThisFile] = useStored('rl-this-file', false)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState('')
   const [offline, setOffline] = useState(false)
@@ -372,16 +373,30 @@ function App() {
     toggle: (dir) => setClosed((dirs) => (dirs.includes(dir) ? dirs.filter((d) => d !== dir) : [...dirs, dir])),
     open: (path) => act(() => openFile(path)),
   }
+  // a thread that resolved itself under the user's hands stays until another is picked
   const visible = threads
-    .filter((t) => showResolved || t.status === 'open')
+    .filter((t) => (showResolved || t.status === 'open' || t.id === active) && (!thisFile || t.file === file))
     .map((t) => ({ ...t, at: t.file === file && t.quote ? locate(doc, t.quote, t.pos) : -1 }))
     .sort((a, b) => Number(b.file === file) - Number(a.file === file) || a.file.localeCompare(b.file) || a.at - b.at)
-  const openCount = threads.filter((t) => t.status === 'open').length
+  const open = visible.filter((t) => t.status === 'open')
+  const idle = open.filter((t) => !t.run)
+  const resolved = showResolved ? visible.filter((t) => t.status === 'resolved') : []
+  const waiting = visible.filter((t) => t.edits.some((e: any) => e.status === 'proposed' && !e.stale))
+  const waitingEdits = waiting.flatMap((t) => t.edits.filter((e: any) => e.status === 'proposed' && !e.stale)).length
+  const ids = (list: any[]) => list.map((t) => t.id)
+  /** Resolves, reopens or deletes threads, or accepts their waiting edits. */
+  const manage = (which: string[], action: string) =>
+    act(async () => {
+      const { failed } = await api('POST', '/api/threads', { threads: which, action })
+      if (failed.length) say(`${failed.length} edit${failed.length === 1 ? ' is' : 's are'} out of date and still waiting`, true)
+      // put away by hand, a thread leaves the list at once
+      if (action === 'resolve' || action === 'delete') setActive((id) => (id && which.includes(id) ? null : id))
+    })
   const working = server.load.running + server.load.queued + server.jobs.length
 
   const focusThread = (thread: any) => {
     setActive(thread.id)
-    openFile(thread.file, (e) => {
+    return openFile(thread.file, (e) => {
       const at = thread.quote ? locate(e.text(), thread.quote, thread.pos) : -1
       if (at >= 0) e.reveal(at)
     })
@@ -510,15 +525,21 @@ function App() {
           />
           <div class="rl-row">
             <label><input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.currentTarget.checked)} /> Show resolved</label>
+            <label title="List only the threads on the open file"><input type="checkbox" checked={thisFile} onChange={(event) => setThisFile(event.currentTarget.checked)} /> This file</label>
             <span class="rl-grow" />
             <button class="rl-primary" onClick={sendComment} disabled={!draft.trim() || !file}>Comment</button>
           </div>
         </div>
-        <h2>{openCount} open thread{openCount === 1 ? '' : 's'}</h2>
+        <h2>{open.length} open thread{open.length === 1 ? '' : 's'}</h2>
+        <div class="rl-row rl-bulk">
+          {waitingEdits > 1 && <button onClick={() => manage(ids(waiting), 'accept')}>Accept {waitingEdits} edits</button>}
+          {idle.length > 1 && <button onClick={() => manage(ids(idle), 'resolve')}>Resolve all</button>}
+          {resolved.length > 0 && <button onClick={() => confirm(`Delete ${resolved.length} resolved thread${resolved.length === 1 ? '' : 's'}? Applied edits stay in the text.`) && manage(ids(resolved), 'delete')}>Delete resolved</button>}
+        </div>
         {visible.map((thread) => (
-          <ThreadCard key={thread.id} thread={thread} active={thread.id === active} otherFile={thread.file !== file} onFocus={() => focusThread(thread)} change={(edit) => changeEdit(thread, edit)} act={act} />
+          <ThreadCard key={thread.id} thread={thread} active={thread.id === active} otherFile={thread.file !== file} onFocus={() => focusThread(thread)} manage={(action) => manage([thread.id], action)} change={(edit) => changeEdit(thread, edit)} act={act} />
         ))}
-        {!visible.length && <p class="rl-hint">{threads.length ? 'Every thread is resolved.' : 'Select a passage and comment on it, or let the AI review the file.'}</p>}
+        {!visible.length && <p class="rl-hint">{!threads.length ? 'Select a passage and comment on it, or let the AI review the file.' : thisFile ? 'No threads to show on this file.' : 'Every thread is resolved.'}</p>}
       </aside>
 
       {!layout.hideTree && sash('tree', 'Width of the file list', Math.round)}

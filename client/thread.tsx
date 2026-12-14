@@ -47,65 +47,95 @@ function Steps({ lines }: { lines: string[] }) {
   )
 }
 
-export function ThreadCard({ thread, active, otherFile, onFocus, change, act }: { thread: any; active: boolean; otherFile: boolean; onFocus: () => void; change: (edit: any) => void; act: Act }) {
+/** `manage`: resolve, reopen or delete the thread, or accept its waiting edits. A thread that is not `active` shows as a summary. */
+export function ThreadCard({ thread, active, otherFile, onFocus, manage, change, act }: { thread: any; active: boolean; otherFile: boolean; onFocus: () => Promise<void>; manage: (action: string) => void; change: (edit: any) => void; act: Act }) {
   const [reply, setReply] = useState('')
   const card = useRef<HTMLElement>(null)
   // a thread picked in the text may be far down the list
   useEffect(() => { if (active) card.current!.scrollIntoView({ block: 'nearest' }) }, [active])
-  const setStatus = (status: string) => act(() => api('POST', '/api/thread', { thread: thread.id, status }))
+  const post = (url: string, body?: object) => act(() => api('POST', url, { thread: thread.id, ...body }))
   // a reply that failed to send stays in the box
-  const sendReply = () => act(() => api('POST', '/api/reply', { thread: thread.id, text: reply })).then((sent) => sent && setReply(''))
+  const sendReply = () => post('/api/reply', { text: reply }).then((sent) => sent && setReply(''))
   const onKey = onEnter(() => {
     if (thread.run) return // typed ahead while the AI works: kept for when it is done
     if (reply.trim()) sendReply()
-    else if (thread.status === 'open') setStatus('resolved')
+    else if (thread.status === 'open') manage('resolve')
   })
   const proposed = thread.edits.filter((e: any) => e.status === 'proposed' && !e.stale).length
+  const outdated = thread.edits.some((e: any) => e.status === 'proposed' && e.stale)
+  const last = thread.messages.findLast((message: any) => message.text)
   const orphaned = !otherFile && thread.quote && thread.at < 0
   /** Edits proposed with message `turn`; without one, those saved before turns were recorded. */
   const edits = (turn?: number) => thread.edits.filter((e: any) => e.turn === turn).map((edit: any) => <EditRow key={edit.id} thread={thread} edit={edit} change={change} act={act} />)
 
   return (
-    <article ref={card} class={`rl-thread ${active ? 'rl-active' : ''} rl-${thread.status}`} onClick={onFocus}>
+    <article
+      ref={card}
+      class={`rl-thread ${active ? 'rl-active' : 'rl-compact'} rl-${thread.status}`}
+      tabIndex={0}
+      onClick={onFocus}
+      // the keyboard's way to open a card; showing the passage puts the keyboard in the editor, so it is brought back
+      onKeyDown={(event) => { if (event.key === 'Enter' && event.target === event.currentTarget) onFocus().then(() => card.current?.focus()) }}
+    >
       <div class="rl-anchorline">
         {otherFile && <span class="rl-file">{thread.file}</span>}
         {thread.quote ? <q>{thread.quote.slice(0, 120)}{thread.quote.length > 120 ? '…' : ''}</q> : <span class="rl-file">Whole file</span>}
         {orphaned && <span class="rl-stale" title="The passage this thread was on has changed">Passage changed</span>}
       </div>
-      {thread.messages.map((message: any, turn: number) => (
+      {active ? (
         <>
-          {message.steps?.length > 0 && <Steps lines={message.steps} />}
-          {message.text && <p class={`rl-msg rl-${message.role}`}><span class="rl-sr">{message.role === 'ai' ? 'AI' : 'You'}: </span>{message.text}</p>}
-          {message.warning && <p class="rl-msg rl-stale">{message.warning}</p>}
-          {edits(turn)}
-        </>
-      ))}
-      {thread.run && (
-        <div class="rl-live" role="status">
-          {thread.activity.slice(0, -1).map((line: string) => <div>{line}</div>)}
-          <div class="rl-now"><i class="rl-spin" /> {thread.run === 'queued' ? 'Waiting for a free slot' : (thread.activity.at(-1) ?? 'Thinking')}</div>
-        </div>
-      )}
-      {!thread.run && thread.activity.length > 0 && <Steps lines={thread.activity} />}
-      {thread.error && <p class="rl-stale">The AI run failed: {thread.error}</p>}
-      {edits()}
-      {active && (
-        <div class="rl-reply" onClick={(event) => event.stopPropagation()}>
-          <textarea
-            rows={2}
-            placeholder={thread.status === 'open' ? 'Reply, or press Enter to resolve' : 'Reply'}
-            value={reply}
-            onInput={(event) => setReply(event.currentTarget.value)}
-            onKeyDown={onKey}
-          />
-          <div class="rl-row">
-            <button onClick={sendReply} disabled={!reply.trim() || !!thread.run}>Reply</button>
-            {proposed > 1 && <button onClick={() => act(() => api('POST', '/api/accept-all', { thread: thread.id }))}>Accept all {proposed}</button>}
-            <span class="rl-grow" />
-            <button class="rl-link" onClick={() => confirm('Delete this thread? Applied edits stay in the text.') && setStatus('deleted')}>Delete</button>
-            {thread.status === 'open' ? <button onClick={() => setStatus('resolved')}>Resolve</button> : <button onClick={() => setStatus('open')}>Reopen</button>}
+          {thread.messages.map((message: any, turn: number) => (
+            <>
+              {message.steps?.length > 0 && <Steps lines={message.steps} />}
+              {message.text && <p class={`rl-msg rl-${message.role}`}><span class="rl-sr">{message.role === 'ai' ? 'AI' : 'You'}: </span>{message.text}</p>}
+              {message.warning && <p class="rl-msg rl-stale">{message.warning}</p>}
+              {edits(turn)}
+            </>
+          ))}
+          {thread.run && (
+            <div class="rl-live" role="status">
+              {thread.activity.slice(0, -1).map((line: string) => <div>{line}</div>)}
+              <div class="rl-now"><i class="rl-spin" /> {thread.run === 'queued' ? 'Waiting for a free slot' : (thread.activity.at(-1) ?? 'Thinking')}</div>
+            </div>
+          )}
+          {thread.run && <button class="rl-link" onClick={() => post('/api/stop')}>Stop</button>}
+          {!thread.run && thread.activity.length > 0 && <Steps lines={thread.activity} />}
+          {thread.error && <p class="rl-stale">The AI run failed: {thread.error}</p>}
+          {!thread.run && thread.asked && (
+            <div class="rl-row">
+              {!thread.error && <span class="rl-done">Stopped before an answer.</span>}
+              <button onClick={() => post('/api/retry')}>Retry</button>
+            </div>
+          )}
+          {edits()}
+          <div class="rl-reply" onClick={(event) => event.stopPropagation()}>
+            <textarea
+              rows={2}
+              placeholder={thread.status === 'open' ? 'Reply, or press Enter to resolve' : 'Reply'}
+              value={reply}
+              onInput={(event) => setReply(event.currentTarget.value)}
+              onKeyDown={onKey}
+            />
+            <div class="rl-row">
+              <button onClick={sendReply} disabled={!reply.trim() || !!thread.run}>Reply</button>
+              {proposed > 1 && <button onClick={() => manage('accept')}>Accept all {proposed}</button>}
+              <span class="rl-grow" />
+              <button class="rl-link" onClick={() => confirm('Delete this thread? Applied edits stay in the text.') && manage('delete')}>Delete</button>
+              {thread.status === 'open' ? <button onClick={() => manage('resolve')}>Resolve</button> : <button onClick={() => manage('reopen')}>Reopen</button>}
+            </div>
           </div>
-        </div>
+        </>
+      ) : (
+        <>
+          {last && <p class="rl-last"><span class="rl-sr">{last.role === 'ai' ? 'AI' : 'You'}: </span>{last.text}</p>}
+          <div class="rl-row rl-badges">
+            {thread.run && <span class="rl-now"><i class="rl-spin" /> Working</span>}
+            {thread.error && <span class="rl-stale">Failed</span>}
+            {!thread.run && !thread.error && thread.asked && <span class="rl-done">Stopped</span>}
+            {proposed > 0 && <span class="rl-wait">{proposed} edit{proposed === 1 ? '' : 's'} waiting</span>}
+            {outdated && <span class="rl-stale">Out of date</span>}
+          </div>
+        </>
       )}
     </article>
   )

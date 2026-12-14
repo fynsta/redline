@@ -58,6 +58,8 @@ export type RunOptions = {
   sessionId: string
   resume: boolean
   onActivity: (line: string) => void
+  /** ends the run, which then rejects */
+  signal?: AbortSignal
 }
 
 export function runClaude(o: RunOptions): Promise<any> {
@@ -81,7 +83,7 @@ export function runClaude(o: RunOptions): Promise<any> {
   if (o.addDirs?.length) args.push('--add-dir', ...o.addDirs)
 
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.REDLINE_CLAUDE ?? 'claude', args, { cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(process.env.REDLINE_CLAUDE ?? 'claude', args, { cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'], signal: o.signal })
     const timer = setTimeout(() => child.kill(), RUN_TIMEOUT_MS)
     let buffer = ''
     let stderr = ''

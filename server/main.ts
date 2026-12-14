@@ -30,31 +30,17 @@ const routes: Record<string, Handler> = {
   'POST /api/comment': ({ file, quote, pos, text }) => threads.comment(file, quote, pos, text).id,
   'POST /api/review': ({ file, quote, pos, instruction }) => threads.review(file, quote, pos, instruction).id,
   'POST /api/reply': ({ thread, text }) => threads.reply(thread, text),
-  'POST /api/thread': ({ thread, status }) => {
-    if (status === 'deleted') state.threads.splice(state.threads.indexOf(threads.find(thread).thread), 1)
-    else threads.find(thread).thread.status = status
-    changed()
-  },
+  'POST /api/threads': ({ threads: ids, action }) => threads.bulk(ids, action),
+  'POST /api/stop': ({ thread }) => threads.stop(thread),
+  'POST /api/retry': ({ thread }) => threads.retry(thread),
   'POST /api/edit': ({ thread: threadId, edit: editId, action }) => {
     const { thread, edit } = threads.find(threadId, editId)
     try {
-      if (action === 'accept') threads.applyEdit(thread, edit)
-      else if (action === 'revert') threads.revertEdit(edit)
-      else if (action === 'reject') edit.status = 'rejected'
-      else if (action === 'reopen') edit.status = 'proposed'
+      threads.decide(thread, edit, action)
     } finally {
       changed()
     }
     return { at: edit.at }
-  },
-  'POST /api/accept-all': ({ thread: threadId }) => {
-    const { thread } = threads.find(threadId)
-    const failed: string[] = []
-    for (const edit of thread.edits.filter((e) => e.status === 'proposed')) {
-      try { threads.applyEdit(thread, edit) } catch { failed.push(edit.id) }
-    }
-    changed()
-    return { failed }
   },
 
   'GET /api/tex-root': () => ({ root: latex.texRoot() }),

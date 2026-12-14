@@ -32,6 +32,8 @@ export type Thread = {
   /** steps of the turn that is running or that failed */
   activity: string[]
   error?: string
+  /** what the AI was sent in a turn that has no answer yet: it is running, failed or was stopped */
+  asked?: string
 }
 export type Settings = {
   mode: 'suggest' | 'direct'
@@ -129,6 +131,8 @@ export function publicState() {
   }
   const threads = state.threads.map((thread) => ({
     ...thread,
+    // only whether it can be retried: the text is the server's
+    asked: !!thread.asked,
     edits: thread.edits.map((edit) => {
       const text = doc(edit.file)
       const stale = edit.status === 'proposed' && (text === null || locate(text, edit.old, anchorHint(thread, edit.file, text)) < 0)
