@@ -83,14 +83,15 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-cm .cm-line { padding: 0 18px 0 8px; }
 .rl-cm .cm-gutters { background: var(--bg); border-right: 0; color: var(--faint); }
 .rl-cm .cm-activeLineGutter { background: none; color: var(--ink); }
-/* see-through: the editor draws the selection behind the text, so an opaque background hides it */
-.rl-cm .cm-activeLine { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.rl-cm .cm-activeLine { background: var(--panel); }
+/* CodeMirror draws the selection behind the text, where the active line and the marks below would cover it: here it lies over the text, see-through. !important wins over the z-index CodeMirror sets on the element. */
+.rl-cm .cm-selectionLayer { z-index: 1 !important; pointer-events: none; }
+.rl-cm .cm-selectionLayer .cm-selectionBackground { background: light-dark(#2563eb40, #5b7cff66) !important; }
 .cm-editor.cm-focused { outline: none; }
-/* see-through for the same reason */
-.rl-anchor { background: color-mix(in srgb, var(--mark) 60%, transparent); border-radius: 2px; cursor: pointer; }
-.rl-anchor.rl-active { background: color-mix(in srgb, var(--mark-on) 60%, transparent); }
-.rl-del { background: color-mix(in srgb, var(--red-bg) 60%, transparent); color: var(--red); text-decoration: line-through; cursor: pointer; }
-.rl-ins { background: color-mix(in srgb, var(--green-bg) 60%, transparent); color: var(--green); cursor: pointer; white-space: pre-wrap; border-radius: 2px; }
+.rl-anchor { background: var(--mark); border-radius: 2px; cursor: pointer; }
+.rl-anchor.rl-active { background: var(--mark-on); }
+.rl-del { background: var(--red-bg); color: var(--red); text-decoration: line-through; cursor: pointer; }
+.rl-ins { background: var(--green-bg); color: var(--green); cursor: pointer; white-space: pre-wrap; border-radius: 2px; }
 .rl-applied { border-bottom: 2px solid #7fd1a3; cursor: pointer; }
 
 .rl-preview { grid-area: preview; position: relative; border-left: 1px solid var(--line); min-height: 0; overflow: hidden; }

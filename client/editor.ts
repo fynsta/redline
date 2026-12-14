@@ -53,8 +53,8 @@ const marksField = StateField.define<DecorationSet>({
 const language = new Compartment()
 const scheme = new Compartment()
 const dark = [
-  // the editor's own dark looks (cursor, search panel, tooltips), with a selection that shows on the dark page
-  EditorView.theme({ '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': { background: '#243b80' } }, { dark: true }),
+  // the editor's own dark looks (cursor, search panel, tooltips); the selection's colour is in style.css
+  EditorView.theme({}, { dark: true }),
   // the syntax colours are made for a white page: on a dark one each is mixed with white
   syntaxHighlighting(HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
 ]
