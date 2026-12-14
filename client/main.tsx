@@ -441,7 +441,7 @@ function App() {
       <header class="rl-top">
         <h1>Redline</h1>
         <span class="rl-project">{server.project.name}</span>
-        <button onClick={() => setModal({ kind: 'review', file, ...scope })} disabled={!file}>Review{scope.quote ? ' selection' : ' file'}</button>
+        <button onClick={() => setModal({ kind: 'review', file })} disabled={!file || !server.project.git}>Review recent changes</button>
         <span class="rl-grow" />
         {offline && <span class="rl-chip rl-build-failed" role="status">Offline · edits save when Redline is back</span>}
         {working > 0 && (
@@ -539,7 +539,7 @@ function App() {
         {visible.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} active={thread.id === active} otherFile={thread.file !== file} onFocus={() => focusThread(thread)} manage={(action) => manage([thread.id], action)} change={(edit) => changeEdit(thread, edit)} act={act} />
         ))}
-        {!visible.length && <p class="rl-hint">{!threads.length ? 'Select a passage and comment on it, or let the AI review the file.' : thisFile ? 'No threads to show on this file.' : 'Every thread is resolved.'}</p>}
+        {!visible.length && <p class="rl-hint">{!threads.length ? 'Select a passage and comment on it, or let the AI review your recent changes.' : thisFile ? 'No threads to show on this file.' : 'Every thread is resolved.'}</p>}
       </aside>
 
       {!layout.hideTree && sash('tree', 'Width of the file list', Math.round)}

@@ -233,7 +233,7 @@ if (!asked) console.log(JSON.stringify({ type: 'result', is_error: true, result:
 else { await new Promise((resolve) => setTimeout(resolve, 100)); answer('ok') }`)
   const calls = () => fs.readFileSync(path.join(project.root, 'calls.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
 
-  const thread = review('a.md', null, 0, 'Check the verbs.')
+  const thread = review('a.md', 'Check the verbs.', '+Some text.\n')
   await until(() => !thread.run)
   assert.match(thread.error!, /overloaded/)
 
@@ -253,12 +253,12 @@ else { await new Promise((resolve) => setTimeout(resolve, 100)); answer('ok') }`
   assert.throws(() => retry(thread.id), /Nothing to retry/, 'an answered turn is not sent again')
 })
 
-test('a review of changes shows the AI the diff, and with no changes there is nothing to review', async (t) => {
+test('a review shows the AI the diff, and with no changes there is nothing to review', async (t) => {
   projectWith(t, 'Some text.', `fs.writeFileSync('prompt.txt', prompt); answer('ok')`)
-  const thread = review('a.md', null, 0, '', '-old line\n+new line\n')
+  const thread = review('a.md', '', '-old line\n+new line\n')
   await until(() => !thread.run)
   const prompt = fs.readFileSync(path.join(project.root, 'prompt.txt'), 'utf8')
   assert.match(prompt, /\+new line/)
   assert.match(prompt, /only what the user changed/)
-  assert.throws(() => review('a.md', null, 0, '', ''), /No changes/)
+  assert.throws(() => review('a.md', '', ''), /No changes/)
 })
