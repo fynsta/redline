@@ -281,22 +281,31 @@ function App() {
     }
     addEventListener('keydown', onKey)
 
-    const events = new EventSource('/api/events')
-    events.addEventListener('error', () => setOffline(true))
-    events.addEventListener('open', () => {
-      setOffline(false)
-      // a restarted server has forgotten which chapter is in view; this also saves what could not be saved without it
-      if (current.current) api('POST', '/api/focus', { file: current.current }).catch(() => {})
-    })
-    events.addEventListener('state', (event) => setServer(JSON.parse((event as MessageEvent).data)))
-    let gitTimer: number
-    events.addEventListener('file', (event) => {
-      const { path } = JSON.parse((event as MessageEvent).data)
-      clearTimeout(gitTimer)
-      gitTimer = window.setTimeout(refreshGit, 500)
-      api('GET', '/api/tree').then(setFiles)
-      reload(path)
-    })
+    let events: EventSource
+    let retry: number
+    const connect = () => {
+      events = new EventSource('/api/events')
+      events.addEventListener('error', () => {
+        setOffline(true)
+        // the browser retries by itself only while CONNECTING; once CLOSED (a 403, a non-stream reply) it never does
+        if (events.readyState === EventSource.CLOSED) retry = window.setTimeout(connect, 2000)
+      })
+      events.addEventListener('open', () => {
+        setOffline(false)
+        // a restarted server has forgotten which chapter is in view; this also saves what could not be saved without it
+        if (current.current) api('POST', '/api/focus', { file: current.current }).catch(() => {})
+      })
+      events.addEventListener('state', (event) => setServer(JSON.parse((event as MessageEvent).data)))
+      let gitTimer: number
+      events.addEventListener('file', (event) => {
+        const { path } = JSON.parse((event as MessageEvent).data)
+        clearTimeout(gitTimer)
+        gitTimer = window.setTimeout(refreshGit, 500)
+        api('GET', '/api/tree').then(setFiles)
+        reload(path)
+      })
+    }
+    connect()
 
     refreshGit()
     api('GET', '/api/tree').then(async (tree: string[]) => {
@@ -306,7 +315,7 @@ function App() {
       const first = tree.includes(wanted) ? wanted : (root ?? tree[0])
       if (first) openFile(first)
     })
-    return () => { events.close(); removeEventListener('keydown', onKey) }
+    return () => { clearTimeout(retry); events.close(); removeEventListener('keydown', onKey) }
   }, [])
 
   useEffect(() => {
