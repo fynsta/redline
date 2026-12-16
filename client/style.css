@@ -77,6 +77,12 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-tree button:hover { background: var(--hover); }
 .rl-tree button.on { background: light-dark(#e4e5e9, #232a66); font-weight: 600; }
 .rl-tree .rl-dir { color: #9ca3af; font-weight: 400; }
+.rl-menu { position: fixed; z-index: 30; min-width: 210px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #00000030; }
+.rl-menu button { display: flex; width: 100%; gap: 16px; justify-content: space-between; border: 0; background: none; padding: 5px 10px; border-radius: 5px; text-align: left; }
+.rl-menu button:hover, .rl-menu button:focus-visible { background: var(--hover); outline: none; }
+.rl-menu kbd { font: inherit; color: var(--muted); }
+.rl-menu .rl-danger-item { color: var(--red); }
+.rl-menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
 .rl-tree b { margin-left: auto; flex: none; background: var(--mark-on); border-radius: 999px; padding: 0 7px; font-size: 11px; font-weight: 600; }
 
 .rl-editor { grid-area: editor; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }

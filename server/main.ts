@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
-import { state, openProject, changed, onChange, publicState, readText, writeText, tree, EDITABLE } from './store.ts'
+import { state, openProject, changed, onChange, publicState, readText, writeText, tree, abs, project, EDITABLE } from './store.ts'
 import * as threads from './threads.ts'
 import * as latex from './latex.ts'
 import * as git from './git.ts'
@@ -21,6 +21,30 @@ const routes: Record<string, Handler> = {
     if (readText(file) !== text) writeText(file, text)
     return {}
   },
+  'POST /api/new-file': ({ path: file }) => {
+    if (!EDITABLE.test(file)) throw new Error('Not an editable file type')
+    if (fs.existsSync(abs(file))) throw new Error(`${file} already exists`)
+    fs.mkdirSync(path.dirname(abs(file)), { recursive: true })
+    fs.writeFileSync(abs(file), '', { flag: 'wx' })
+  },
+  'POST /api/rename': ({ from, to }) => {
+    if (!EDITABLE.test(to)) throw new Error('Not an editable file type')
+    if (fs.existsSync(abs(to))) throw new Error(`${to} already exists`)
+    fs.mkdirSync(path.dirname(abs(to)), { recursive: true })
+    fs.renameSync(abs(from), abs(to))
+    // threads and their Claude session follow their file
+    if (state.sessions[from]) { state.sessions[to] = state.sessions[from]; delete state.sessions[from] }
+    for (const thread of state.threads) {
+      if (thread.file === from) thread.file = to
+      for (const edit of thread.edits) if (edit.file === from) edit.file = to
+    }
+    changed()
+  },
+  // the system's Trash, so a slip can be undone in Finder
+  'POST /api/trash': ({ path: file }) => run('trash', [abs(file)]),
+  'POST /api/reveal': ({ path: file }) => run('open', ['-R', abs(file)]),
+  'POST /api/open-external': ({ path: file }) => run('open', [abs(file)]),
+  'GET /api/root': () => ({ root: project.root }),
   'PUT /api/settings': (settings) => {
     Object.assign(state.settings, settings)
     changed()
@@ -63,6 +87,10 @@ const routes: Record<string, Handler> = {
   'POST /api/git/abort': () => git.abortMerge(),
 }
 
+// shortcut: macOS commands (open, trash); add xdg-open/gio for Linux if Redline runs there
+const run = (command: string, args: string[]) =>
+  new Promise<void>((resolve, reject) => execFile(command, args, (error) => (error ? reject(new Error(`${command} failed: ${error.message}`)) : resolve())))
+
 const streams = new Set<http.ServerResponse>()
 const send = (event: string, data: unknown) => { for (const stream of streams) stream.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`) }
 
@@ -96,6 +124,14 @@ async function handle(request: http.IncomingMessage, response: http.ServerRespon
     if (!pdf || !fs.existsSync(pdf)) { response.writeHead(404).end(); return }
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' })
     fs.createReadStream(pdf).pipe(response)
+    return
+  }
+  if (url.pathname === '/api/raw') {
+    // the bytes of a project file, for dragging it out of the tree to the desktop
+    const file = abs(url.searchParams.get('path') ?? '')
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { response.writeHead(404).end(); return }
+    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store' })
+    fs.createReadStream(file).pipe(response)
     return
   }
   const route = routes[`${request.method} ${url.pathname}`]

@@ -52,13 +52,89 @@ function Sash({ area, label, at, onDrag, onReset }: { area: Pane; label: string;
   )
 }
 
-type TreeProps = { file: string; counts: Map<string, number>; closed: string[]; toggle: (dir: string) => void; open: (path: string) => void }
+type TreeProps = {
+  file: string; counts: Map<string, number>; closed: string[]; toggle: (dir: string) => void; open: (path: string) => void
+  /** Opens the context menu of a file or a folder (which ends in '/'). */
+  menu: (event: MouseEvent, path: string) => void
+  rename: (path: string) => void; trash: (path: string) => void
+}
+
+/** A context menu opened from the keyboard has no pointer position: it opens under its row. */
+const menuAt = (event: MouseEvent) => {
+  if (event.clientX || event.clientY) return { x: event.clientX, y: event.clientY }
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  return { x: box.left + 16, y: box.bottom }
+}
+
+type MenuItem = { label: string; keys?: string; danger?: boolean; run: () => void } | '-'
+
+/** A context menu at `x`, `y`: arrow keys move, Enter runs, Esc or a click elsewhere closes. */
+function Menu({ x, y, items, close }: { x: number; y: number; items: MenuItem[]; close: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const menu = box.current!
+    // kept inside the window
+    const { width, height } = menu.getBoundingClientRect()
+    menu.style.left = `${Math.min(x, innerWidth - width - 4)}px`
+    menu.style.top = `${Math.min(y, innerHeight - height - 4)}px`
+    menu.querySelector<HTMLElement>('button')?.focus()
+    const away = (event: Event) => !menu.contains(event.target as Node) && close()
+    addEventListener('pointerdown', away, true)
+    addEventListener('blur', close)
+    addEventListener('resize', close)
+    return () => { removeEventListener('pointerdown', away, true); removeEventListener('blur', close); removeEventListener('resize', close) }
+  }, [])
+  return (
+    <div
+      ref={box}
+      class="rl-menu"
+      role="menu"
+      style={{ left: x, top: y }}
+      onKeyDown={(event) => {
+        const buttons = [...box.current!.querySelectorAll('button')]
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+        if (step) buttons[(at + step + buttons.length) % buttons.length].focus()
+        else if (event.key === 'Escape' || event.key === 'Tab') close()
+        else return
+        event.preventDefault()
+      }}
+    >
+      {items.map((item) => item === '-' ? <hr /> : (
+        <button role="menuitem" class={item.danger ? 'rl-danger-item' : ''} onClick={() => { close(); item.run() }}>
+          <span>{item.label}</span>{item.keys && <kbd>{item.keys}</kbd>}
+        </button>
+      ))}
+    </div>
+  )
+}
 
 /** A file of the tree. `hide` is how much of its path the folders above it already show. */
-function FileRow({ path, hide, depth, file, counts, open }: { path: string; hide: number; depth: number } & TreeProps) {
+function FileRow({ path, hide, depth, file, counts, open, menu, rename, trash }: { path: string; hide: number; depth: number } & TreeProps) {
   const slash = path.lastIndexOf('/') + 1
   return (
-    <button class={path === file ? 'on' : ''} aria-current={path === file} style={{ paddingLeft: `${8 + depth * 14}px` }} onClick={() => open(path)} title={path}>
+    <button
+      class={path === file ? 'on' : ''}
+      aria-current={path === file}
+      style={{ paddingLeft: `${8 + depth * 14}px` }}
+      onClick={() => open(path)}
+      onContextMenu={(event) => menu(event, path)}
+      onKeyDown={(event) => {
+        if (event.key === 'F2' || (MAC && event.key === 'Enter')) rename(path)
+        else if ((MAC ? event.metaKey : true) && (event.key === 'Backspace' || event.key === 'Delete')) trash(path)
+        else return
+        event.preventDefault()
+      }}
+      draggable
+      onDragStart={(event) => {
+        const url = `${location.origin}/api/raw?path=${encodeURIComponent(path)}`
+        // DownloadURL: Chromium copies the file where it is dropped (Finder, the desktop, a mail); elsewhere, and in the editor, the path is dropped
+        event.dataTransfer!.setData('DownloadURL', `application/octet-stream:${path.slice(slash)}:${url}`)
+        event.dataTransfer!.setData('text/plain', path)
+        event.dataTransfer!.effectAllowed = 'copy'
+      }}
+      title={path}
+    >
       <span class="rl-name"><span class="rl-dir">{path.slice(hide, slash)}</span>{path.slice(slash)}</span>
       {counts.get(path) && <b>{counts.get(path)}</b>}
     </button>
@@ -75,7 +151,11 @@ function Folder({ paths, dir, depth, ...tree }: { paths: string[]; dir: string; 
         const count = inside.reduce((sum, path) => sum + (tree.counts.get(path) ?? 0), 0)
         return (
           <>
-            <button class="rl-folder" aria-expanded={!shut} style={{ paddingLeft: `${8 + depth * 14}px` }} onClick={() => tree.toggle(folder)}>
+            <button class="rl-folder" aria-expanded={!shut} style={{ paddingLeft: `${8 + depth * 14}px` }} onClick={() => tree.toggle(folder)} onContextMenu={(event) => tree.menu(event, folder)}
+              onKeyDown={(event) => {
+                // the arrows of a tree: right opens a folder, left closes it
+                if ((event.key === 'ArrowRight' && shut) || (event.key === 'ArrowLeft' && !shut)) { event.preventDefault(); tree.toggle(folder) }
+              }}>
               <span class="rl-name">{folder.slice(dir.length, -1)}</span>
               {shut && count > 0 && <b>{count}</b>}
             </button>
@@ -172,6 +252,8 @@ function App() {
   const [busy, setBusy] = useState('')
   const [offline, setOffline] = useState(false)
   const [filter, setFilter] = useState('')
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
+  const root = useRef('')
   const [storedLayout, setLayout] = useStored('rl-layout', LAYOUT)
   const layout = { ...LAYOUT, ...storedLayout }
   // shortcut: one list for every project served on this port, so a folder name two projects share closes in both; key it by project if that bites
@@ -320,6 +402,7 @@ function App() {
     connect()
 
     refreshGit()
+    api('GET', '/api/root').then(({ root: dir }) => (root.current = dir), () => {})
     api('GET', '/api/tree').then(async (tree: string[]) => {
       setFiles(tree)
       const wanted = decodeURIComponent(location.hash.slice(1))
@@ -388,12 +471,66 @@ function App() {
   const counts = new Map<string, number>()
   for (const thread of threads) if (thread.status === 'open') counts.set(thread.file, (counts.get(thread.file) ?? 0) + 1)
   const matches = filter ? files.filter((path) => path.toLowerCase().includes(filter.toLowerCase())) : []
+  const refreshTree = () => api('GET', '/api/tree').then((tree: string[]) => (setFiles(tree), tree))
+  const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say(`Copied ${text}`), () => say('Could not copy', true))
+  const newFile = (dir: string) => {
+    const path = prompt('New file (.tex, .md, .bib, .txt …)', dir)?.trim()
+    if (!path || path === dir) return
+    act(async () => {
+      await api('POST', '/api/new-file', { path })
+      await refreshTree()
+      setClosed((dirs) => dirs.filter((d) => !path.startsWith(d)))
+      await openFile(path, (e) => e.focus())
+    })
+  }
+  const rename = (path: string) => {
+    const to = prompt('Rename to', path)?.trim()
+    if (!to || to === path) return
+    act(async () => {
+      await api('POST', '/api/rename', { from: path, to })
+      await refreshTree()
+      // the open file was saved before the rename (api() saves first), so it simply opens under its new name
+      if (path === current.current) { current.current = ''; await openFile(to) }
+    })
+  }
+  const trash = (path: string) => {
+    if (!confirm(`Move ${path} to the Trash?`)) return
+    act(async () => {
+      await api('POST', '/api/trash', { path })
+      const tree = await refreshTree()
+      if (path === current.current && tree[0]) { current.current = ''; await openFile(tree[0]) }
+    })
+  }
+  const pathItems = (path: string): MenuItem[] => [
+    { label: MAC ? 'Reveal in Finder' : 'Show in folder', run: () => act(() => api('POST', '/api/reveal', { path })) },
+    { label: 'Copy path', run: () => copy(`${root.current}/${path.replace(/\/$/, '')}`) },
+    { label: 'Copy relative path', run: () => copy(path.replace(/\/$/, '')) },
+  ]
+  const openMenu = (event: MouseEvent, path: string) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const items: MenuItem[] = path.endsWith('/')
+      ? [{ label: 'New file…', run: () => newFile(path) }, '-', ...pathItems(path)]
+      : [
+          { label: 'Open', run: () => act(() => openFile(path)) },
+          { label: 'Open in default app', run: () => act(() => api('POST', '/api/open-external', { path })) },
+          '-',
+          ...pathItems(path),
+          '-',
+          { label: 'Rename…', keys: MAC ? '↩' : 'F2', run: () => rename(path) },
+          { label: 'Move to Trash', keys: MAC ? '⌘⌫' : 'Del', danger: true, run: () => trash(path) },
+        ]
+    setMenu({ ...menuAt(event), items })
+  }
   const tree: TreeProps = {
     file,
     counts,
     closed,
     toggle: (dir) => setClosed((dirs) => (dirs.includes(dir) ? dirs.filter((d) => d !== dir) : [...dirs, dir])),
     open: (path) => act(() => openFile(path)),
+    menu: openMenu,
+    rename,
+    trash,
   }
   // a thread that resolved itself under the user's hands stays until another is picked
   const visible = threads
@@ -492,7 +629,7 @@ function App() {
         <button class="rl-iconbtn" aria-label="Settings" title="Settings" onClick={() => setModal({ kind: 'settings' })}><Icon name="settings" /></button>
       </header>
 
-      <nav class="rl-tree" hidden={layout.hideTree}>
+      <nav class="rl-tree" hidden={layout.hideTree} onContextMenu={(event) => { event.preventDefault(); setMenu({ ...menuAt(event), items: [{ label: 'New file…', run: () => newFile('') }, '-', ...pathItems('')] }) }}>
         <input
           ref={finder}
           class="rl-find"
@@ -581,6 +718,7 @@ function App() {
           open={(path, line) => act(() => openFile(path, (e) => line && e.revealLine(line)))}
         />
       )}
+      {menu && <Menu {...menu} close={() => setMenu(null)} />}
       {toast && <div class={`rl-toast ${toast.error ? 'rl-error' : ''}`} onClick={() => setToast(null)}>{toast.text}</div>}
     </div>
   )
