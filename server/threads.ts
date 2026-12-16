@@ -2,7 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { enqueue, runClaude, READ_TOOLS } from './claude.ts'
+import { enqueue, runClaude, READ_TOOLS, type Run, type Step } from './claude.ts'
 import { locate, replaceAt, between } from './text.ts'
 import { buildDir, pdfPath, sourceToPdf, tryBuild } from './latex.ts'
 import { state, project, build, changed, readText, tree, writeText, abs, anchorHint, type Thread, type Edit } from './store.ts'
@@ -251,8 +251,8 @@ function addEdits(thread: Thread, edits: { file: string; old: string; new: strin
   }
 }
 
-/** Adds a line to what the thread shows the AI doing. */
-const step = (thread: Thread, line: string) => { thread.activity.push(line); changed(false) }
+/** Adds a step to what the thread shows the AI doing; a plain `label` for Redline's own. */
+const step = (thread: Thread, done: Step | string) => { thread.activity.push(typeof done === 'string' ? { label: done } : done); changed(false) }
 
 /**
  * For a test build: each LaTeX file the answer's edits change, as it would read with them.
@@ -307,6 +307,8 @@ function ingest(thread: Thread, output: any, broken: string) {
 
 /** The turn each working thread is in, to stop it by. */
 const turns = new Map<string, AbortController>()
+/** The CLI run each working thread has going, to steer it by. */
+const runs = new Map<string, Run>()
 
 function halt(thread: Thread) {
   turns.get(thread.id)?.abort()
@@ -350,7 +352,7 @@ function startTurn(thread: Thread, prompt: string) {
       const fresh = corrections(session.told)
       const notes = [fresh.note, built.note, MODE_NOTE[state.settings.mode]].map((note) => note.trim()).filter(Boolean)
       const ask = async (prompt: string) => {
-        const output = await runClaude({
+        const run = runClaude({
           cwd: project.root,
           addDirs: [...(repo ? [repo] : []), ...built.dirs],
           prompt,
@@ -361,13 +363,20 @@ function startTurn(thread: Thread, prompt: string) {
           effort: state.settings.effort,
           sessionId: session.id,
           resume: session.turns > 0,
-          onActivity: (line) => step(thread, line),
+          onActivity: (done) => step(thread, done),
           signal: turn.signal,
         })
-        session.turns++
-        return output
+        runs.set(thread.id, run)
+        try {
+          const output = await run
+          session.turns++
+          return output
+        } finally {
+          runs.delete(thread.id)
+        }
       }
-      let output = await ask(`${notes.join('\n\n')}\n\n${prompt}`)
+      // asked, not prompt: it holds what the user added while the turn waited for a slot
+      let output = await ask(`${notes.join('\n\n')}\n\n${thread.asked}`)
       session.told = [...(session.told ?? []), ...fresh.ids]
       // one chance to mend edits that break the build, before the user sees them
       let broken = await breaks(thread, output)
@@ -404,9 +413,19 @@ export function comment(file: string, quote: string | null, pos: number, text: s
   return thread
 }
 
+/** A message for the turn that is working or waiting: it reads it at its next step. */
+function steer(thread: Thread, text: string) {
+  const added = `The user adds, while you work on thread ${thread.id}:\n${text}`
+  // waiting: the turn starts with it; working: the run reads it now. Either way a retry sends it again.
+  if (thread.run === 'running' && !runs.get(thread.id)?.steer(added)) throw new Error('The AI is finishing its answer: send this as a reply once it is done')
+  thread.asked += `\n\n${added}`
+  thread.messages.push({ role: 'user', text, at: now() })
+  changed()
+}
+
 export function reply(threadId: string, text: string) {
   const { thread } = find(threadId)
-  if (thread.run) throw new Error('This thread is still working')
+  if (thread.run) return steer(thread, text)
   thread.status = 'open'
   thread.messages.push({ role: 'user', text, at: now() })
   const history = thread.author === 'ai' && thread.messages.length === 2 ? `\nYou raised this point in a review: ${thread.messages[0].text}` : ''

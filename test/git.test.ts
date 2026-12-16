@@ -49,7 +49,7 @@ test('draftMessage: the AI is shown the ticked files, also those never added, an
   const { dir, run } = repo(t)
   // answers with the prompt it was given
   claude(t, path.join(dir, 'claude.mjs'), `const a = process.argv.slice(2)
-console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { message: a[a.indexOf('-p') + 1] } }))`)
+console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { message: JSON.parse((await new Promise((r) => process.stdin.once('data', r))).toString().split('\\n')[0]).message.content } }))`)
 
   const both = await draftMessage(['a.md', 'new.md'])
   assert.match(both, /^\+two$/m)

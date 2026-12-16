@@ -144,8 +144,20 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-steps, .rl-live { font-size: 12px; color: var(--muted); margin: 8px 0; overflow-wrap: anywhere; }
 .rl-steps summary { width: fit-content; cursor: pointer; }
 .rl-steps summary:hover { color: var(--ink); }
-.rl-steps ol { margin: 4px 0 0; padding-left: 22px; }
-.rl-live .rl-now, .rl-badges .rl-now { color: var(--accent); font-size: 12px; }
+.rl-counts { opacity: .8; }
+/* one row per tool use: a dot (or the spinner), the kind in a small pill, then what it was used on */
+.rl-steplist { list-style: none; margin: 6px 0 0; padding: 0 0 0 4px; border-left: 1px solid var(--line); display: grid; gap: 3px; }
+.rl-step { display: flex; align-items: center; gap: 6px; min-width: 0; padding-left: 6px; }
+.rl-step .rl-spin { margin: 0; flex: none; }
+.rl-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .45; flex: none; margin: 0 2px; }
+.rl-tool { flex: none; font-weight: 600; font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); color: var(--ink); }
+.rl-kind-read .rl-tool { background: light-dark(#e8f0fe, #1c2a5a); border-color: light-dark(#c6d7fb, #2c3f80); }
+.rl-kind-search .rl-tool { background: light-dark(#fdf3e1, #3a2e14); border-color: light-dark(#f2dcb0, #5a4620); }
+.rl-kind-web .rl-tool { background: light-dark(#e9f6ee, #14382a); border-color: light-dark(#c2e6cf, #1f5a40); }
+.rl-detail { font: 11px/1.5 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rl-live .rl-step:last-child { color: var(--accent); }
+.rl-live .rl-link { margin-top: 4px; }
+.rl-badges .rl-now { color: var(--accent); font-size: 12px; }
 .rl-reply { margin-top: 10px; }
 /* grows with the text where the browser can; elsewhere it stays two rows and scrolls */
 .rl-reply textarea { display: block; min-height: 0; max-height: 40vh; resize: none; field-sizing: content; }

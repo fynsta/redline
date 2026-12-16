@@ -1,4 +1,4 @@
-// Headless Claude Code runs: read-only tools, structured output, a line of activity per tool call.
+// Headless Claude Code runs: read-only tools, structured output, a step of activity per tool call.
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 
@@ -33,16 +33,19 @@ export function enqueue<T>(key: string, job: () => Promise<T>, onStart: () => vo
   return result
 }
 
-function describe(tool: string, input: Record<string, any>, cwd: string): string | null {
+/** One thing the AI did: `tool` names the kind, `detail` what it was done to. */
+export type Step = { tool?: string; label: string; detail?: string }
+
+function describe(tool: string, input: Record<string, any>, cwd: string): Step {
   // a file outside the project (the LaTeX build) by its name alone
   const rel = (p: string) => (path.relative(cwd, p).startsWith('..') ? path.basename(p) : path.relative(cwd, p) || p)
-  if (tool === 'Read') return `Reading ${rel(input.file_path ?? '')}${input.pages ? `, p. ${input.pages}` : ''}`
-  if (tool === 'Grep') return `Searching files for "${input.pattern}"`
-  if (tool === 'Glob') return `Listing ${input.pattern}`
-  if (tool === 'WebSearch') return `Web search: ${input.query}`
-  if (tool === 'WebFetch') return `Reading web page ${input.url}`
-  if (tool === 'StructuredOutput') return 'Writing the answer'
-  return `Using ${tool}`
+  if (tool === 'Read') return { tool, label: 'Read', detail: `${rel(input.file_path ?? '')}${input.pages ? `, p. ${input.pages}` : ''}` }
+  if (tool === 'Grep') return { tool, label: 'Search', detail: `"${input.pattern}"${input.path ? ` in ${rel(input.path)}` : ''}` }
+  if (tool === 'Glob') return { tool, label: 'List', detail: input.pattern }
+  if (tool === 'WebSearch') return { tool, label: 'Web search', detail: input.query }
+  if (tool === 'WebFetch') return { tool, label: 'Fetch', detail: input.url }
+  if (tool === 'StructuredOutput') return { tool, label: 'Writing the answer' }
+  return { tool, label: tool }
 }
 
 export type RunOptions = {
@@ -57,14 +60,22 @@ export type RunOptions = {
   effort: string
   sessionId: string
   resume: boolean
-  onActivity: (line: string) => void
+  onActivity: (step: Step) => void
   /** ends the run, which then rejects */
   signal?: AbortSignal
 }
 
-export function runClaude(o: RunOptions): Promise<any> {
+/** A run in progress; `steer` stops what it is doing and hands it a message, false once it has answered. */
+export type Run = Promise<any> & { steer: (text: string) => boolean }
+
+// "now": the CLI ends the running turn and starts one for the message. Without it the message rides in on the next
+// tool result, where the model rightly distrusts it as a possible injection. Not in the public docs (CLI 2.1.319).
+const userMessage = (text: string, priority?: 'now') => JSON.stringify({ type: 'user', message: { role: 'user', content: text }, ...(priority && { priority }) }) + '\n'
+
+export function runClaude(o: RunOptions): Run {
   const args = [
-    '-p', o.prompt,
+    // the prompt goes in on stdin, which stays open for messages sent while the run works
+    '-p', '--input-format', 'stream-json',
     '--output-format', 'stream-json', '--verbose',
     '--tools', o.tools,
     '--permission-prompts', 'none',
@@ -82,8 +93,14 @@ export function runClaude(o: RunOptions): Promise<any> {
   // last: --add-dir takes every argument after it
   if (o.addDirs?.length) args.push('--add-dir', ...o.addDirs)
 
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.env.REDLINE_CLAUDE ?? 'claude', args, { cwd: o.cwd, stdio: ['ignore', 'pipe', 'pipe'], signal: o.signal })
+  let input: NodeJS.WritableStream | null = null
+  /** steers sent whose interrupted turn has not ended yet */
+  let pending = 0
+  const run = new Promise((resolve, reject) => {
+    const child = spawn(process.env.REDLINE_CLAUDE ?? 'claude', args, { cwd: o.cwd, stdio: ['pipe', 'pipe', 'pipe'], signal: o.signal })
+    child.stdin.on('error', () => {}) // a CLI that exits early closes its end; 'close' reports the run
+    child.stdin.write(userMessage(o.prompt))
+    input = child.stdin
     const timer = setTimeout(() => child.kill(), RUN_TIMEOUT_MS)
     let buffer = ''
     let stderr = ''
@@ -100,10 +117,19 @@ export function runClaude(o: RunOptions): Promise<any> {
         for (const block of event.message?.content ?? []) {
           if (block.type !== 'tool_use') continue
           if (block.name === 'StructuredOutput') structured = block.input
-          const line = describe(block.name, block.input ?? {}, o.cwd)
-          if (line) o.onActivity(line)
+          o.onActivity(describe(block.name, block.input ?? {}, o.cwd))
         }
-      } else if (event.type === 'result') result = event
+      } else if (event.type === 'result') {
+        result = event
+        // a turn a steer interrupted ends without an answer, and the steer's own turn follows: stdin stays open for it
+        const answered = event.is_error || (event.structured_output ?? structured) !== undefined
+        // shortcut: a steer sent after the answer was written but before its result is dropped; check `pending` here if users hit it
+        if (!answered && pending > 0) pending--
+        else {
+          input?.end()
+          input = null
+        }
+      }
     }
     child.stdout.on('data', (chunk) => {
       buffer += chunk
@@ -115,6 +141,7 @@ export function runClaude(o: RunOptions): Promise<any> {
     child.on('error', (error) => { clearTimeout(timer); reject(error) })
     child.on('close', () => {
       clearTimeout(timer)
+      input = null
       if (buffer) read(buffer)
       if (!result) return reject(new Error(stderr.trim() || 'Claude stopped without an answer (timeout or crash)'))
       if (result.is_error) return reject(new Error([result.result, ...(result.errors ?? []), result.subtype].filter(Boolean).join(' · ') || 'Claude reported an error'))
@@ -122,5 +149,12 @@ export function runClaude(o: RunOptions): Promise<any> {
       if (output === undefined) return reject(new Error('Claude answered without the structured output'))
       resolve(output)
     })
-  })
+  }) as Run
+  run.steer = (text) => {
+    if (!input) return false
+    pending++
+    input.write(userMessage(text, 'now'))
+    return true
+  }
+  return run
 }

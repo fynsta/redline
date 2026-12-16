@@ -39,11 +39,30 @@ function EditRow({ thread, edit, change, act }: { thread: any; edit: any; change
   )
 }
 
-function Steps({ lines }: { lines: string[] }) {
+type Step = { tool?: string; label: string; detail?: string }
+// steps saved before they had a tool were plain lines
+const asStep = (step: Step | string): Step => (typeof step === 'string' ? { label: step } : step)
+const KIND: Record<string, string> = { Read: 'read', Grep: 'search', Glob: 'search', WebSearch: 'web', WebFetch: 'web', StructuredOutput: 'answer' }
+
+/** One step as a row: what kind of thing the AI did, then what it did it to. `live`: the step it is on now. */
+function StepRow({ step, live }: { step: Step; live?: boolean }) {
+  return (
+    <li class={`rl-step rl-kind-${KIND[step.tool ?? ''] ?? 'other'}`}>
+      {live ? <i class="rl-spin" /> : <span class="rl-dot" aria-hidden="true" />}
+      <span class="rl-tool">{step.label}</span>
+      {step.detail && <span class="rl-detail" title={step.detail}>{step.detail}</span>}
+    </li>
+  )
+}
+
+function Steps({ steps }: { steps: (Step | string)[] }) {
+  const all = steps.map(asStep)
+  const tools = all.filter((step) => step.tool && step.tool !== 'StructuredOutput')
+  const counts = [...new Set(tools.map((step) => step.label))].map((label) => `${label} ${tools.filter((step) => step.label === label).length}`)
   return (
     <details class="rl-steps" onClick={(event) => event.stopPropagation()}>
-      <summary>{lines.length} step{lines.length === 1 ? '' : 's'}</summary>
-      <ol>{lines.map((line) => <li>{line}</li>)}</ol>
+      <summary>{all.length} step{all.length === 1 ? '' : 's'}{counts.length > 0 && <span class="rl-counts"> · {counts.join(', ')}</span>}</summary>
+      <ol class="rl-steplist">{all.map((step) => <StepRow step={step} />)}</ol>
     </details>
   )
 }
@@ -58,8 +77,8 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
   // a reply that failed to send stays in the box
   const sendReply = () => post('/api/reply', { text: reply }).then((sent) => sent && setReply(''))
   const onKey = onEnter(() => {
-    if (thread.run) return // typed ahead while the AI works: kept for when it is done
-    if (reply.trim()) sendReply()
+    if (reply.trim()) sendReply() // while the AI works, this steers it
+    else if (thread.run) return
     else if (thread.status === 'open') manage('resolve')
   })
   const proposed = thread.edits.filter((e: any) => e.status === 'proposed' && !e.stale).length
@@ -72,6 +91,7 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
   return (
     <article
       ref={card}
+      data-id={thread.id}
       class={`rl-thread ${active ? 'rl-active' : 'rl-compact'} rl-${thread.status}`}
       tabIndex={0}
       onClick={onFocus}
@@ -87,7 +107,7 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
         <>
           {thread.messages.map((message: any, turn: number) => (
             <>
-              {message.steps?.length > 0 && <Steps lines={message.steps} />}
+              {message.steps?.length > 0 && <Steps steps={message.steps} />}
               {message.text && <p class={`rl-msg rl-${message.role}`}><span class="rl-sr">{message.role === 'ai' ? 'AI' : 'You'}: </span>{message.text}</p>}
               {message.warning && <p class="rl-msg rl-stale">{message.warning}</p>}
               {edits(turn)}
@@ -95,12 +115,14 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
           ))}
           {thread.run && (
             <div class="rl-live" role="status">
-              {thread.activity.slice(0, -1).map((line: string) => <div>{line}</div>)}
-              <div class="rl-now"><i class="rl-spin" /> {thread.run === 'queued' ? 'Waiting for a free slot' : (thread.activity.at(-1) ?? 'Thinking')}</div>
+              <ol class="rl-steplist">
+                {thread.activity.slice(0, -1).map((step: Step | string) => <StepRow step={asStep(step)} />)}
+                <StepRow live step={thread.run === 'queued' ? { label: 'Waiting for a free slot' } : asStep(thread.activity.at(-1) ?? { label: 'Thinking' })} />
+              </ol>
+              <button class="rl-iconbtn rl-link" aria-label="Stop" title="Stop" onClick={() => post('/api/stop')}><Icon name="stop" /></button>
             </div>
           )}
-          {thread.run && <button class="rl-iconbtn rl-link" aria-label="Stop" title="Stop" onClick={() => post('/api/stop')}><Icon name="stop" /></button>}
-          {!thread.run && thread.activity.length > 0 && <Steps lines={thread.activity} />}
+          {!thread.run && thread.activity.length > 0 && <Steps steps={thread.activity} />}
           {thread.error && <p class="rl-stale">The AI run failed: {thread.error}</p>}
           {!thread.run && thread.asked && (
             <div class="rl-row">
@@ -112,13 +134,13 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
           <div class="rl-reply" onClick={(event) => event.stopPropagation()}>
             <textarea
               rows={2}
-              placeholder={thread.status === 'open' ? 'Reply, or press Enter to resolve' : 'Reply'}
+              placeholder={thread.run ? 'Steer the AI while it works' : thread.status === 'open' ? 'Reply, or press Enter to resolve' : 'Reply'}
               value={reply}
               onInput={(event) => setReply(event.currentTarget.value)}
               onKeyDown={onKey}
             />
             <div class="rl-row">
-              <button onClick={sendReply} disabled={!reply.trim() || !!thread.run}>Reply</button>
+              <button onClick={sendReply} disabled={!reply.trim()}>{thread.run ? 'Steer' : 'Reply'}</button>
               {proposed > 1 && <button onClick={() => manage('accept')}>Accept all {proposed}</button>}
               <span class="rl-grow" />
               <button class="rl-iconbtn rl-link" aria-label="Delete" title="Delete" onClick={() => confirm('Delete this thread? Applied edits stay in the text.') && manage('delete')}><Icon name="delete" /></button>

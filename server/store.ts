@@ -2,7 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { locate } from './text.ts'
-import { load } from './claude.ts'
+import { load, type Step } from './claude.ts'
 
 export type Edit = {
   id: string
@@ -26,11 +26,11 @@ export type Thread = {
   status: 'open' | 'resolved'
   author: 'user' | 'ai'
   /** `steps`: what the AI did to get to this answer */
-  messages: { role: 'user' | 'ai'; text: string; at: string; steps?: string[]; warning?: string }[]
+  messages: { role: 'user' | 'ai'; text: string; at: string; steps?: Step[]; warning?: string }[]
   edits: Edit[]
   run: null | 'queued' | 'running'
   /** steps of the turn that is running or that failed */
-  activity: string[]
+  activity: Step[]
   error?: string
   /** what the AI was sent in a turn that has no answer yet: it is running, failed or was stopped */
   asked?: string
@@ -59,7 +59,7 @@ export let state: State = {
   nextId: 1,
 }
 /** Work outside threads (commit message, merge), shown while it runs. */
-export const jobs: { id: number; label: string; activity: string[] }[] = []
+export const jobs: { id: number; label: string; activity: Step[] }[] = []
 export const build = {
   status: 'idle' as 'idle' | 'building' | 'ok' | 'failed',
   errors: [] as { file: string; line: number; message: string }[],
@@ -151,12 +151,12 @@ export function publicState() {
 }
 
 let nextJob = 1
-export async function withJob<T>(label: string, work: (onActivity: (line: string) => void) => Promise<T>): Promise<T> {
-  const job = { id: nextJob++, label, activity: [] as string[] }
+export async function withJob<T>(label: string, work: (onActivity: (step: Step) => void) => Promise<T>): Promise<T> {
+  const job = { id: nextJob++, label, activity: [] as Step[] }
   jobs.push(job)
   changed(false)
   try {
-    return await work((line) => { job.activity.push(line); changed(false) })
+    return await work((step) => { job.activity.push(step); changed(false) })
   } finally {
     jobs.splice(jobs.indexOf(job), 1)
     changed(false)

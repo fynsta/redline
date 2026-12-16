@@ -467,8 +467,8 @@ function App() {
         <span class="rl-grow" />
         {offline && <span class="rl-chip rl-build-failed" role="status">Offline · edits save when Redline is back</span>}
         {working > 0 && (
-          <span class="rl-chip rl-working" title={server.jobs.map((j: any) => `${j.label}: ${j.activity.at(-1) ?? 'starting'}`).join('\n')}>
-            <i class="rl-spin" /> {server.jobs[0] ? `${server.jobs[0].label}${server.jobs[0].activity.at(-1) ? ` · ${server.jobs[0].activity.at(-1)}` : ''}` : `${server.load.running} running${server.load.queued ? ` · ${server.load.queued} queued` : ''}`}
+          <span class="rl-chip rl-working" title={server.jobs.map((j: any) => `${j.label}: ${j.activity.at(-1)?.label ?? 'starting'}`).join('\n')}>
+            <i class="rl-spin" /> {server.jobs[0] ? `${server.jobs[0].label}${server.jobs[0].activity.at(-1) ? ` · ${server.jobs[0].activity.at(-1).label}` : ''}` : `${server.load.running} running${server.load.queued ? ` · ${server.load.queued} queued` : ''}`}
           </span>
         )}
         {showPdf && server.build.status !== 'idle' && (

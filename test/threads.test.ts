@@ -41,7 +41,7 @@ test('a turn is told how edits reach the file in its message, so a change of mod
   fs.writeFileSync(cli, `#!/usr/bin/env node
 import fs from 'node:fs'
 const a = process.argv.slice(2), arg = (n) => a[a.indexOf(n) + 1]
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ message: arg('-p'), system: arg('--append-system-prompt'), resumed: a.includes('--resume') }) + '\\n')
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ message: JSON.parse((await new Promise((r) => process.stdin.once('data', r))).toString().split('\\n')[0]).message.content, system: arg('--append-system-prompt'), resumed: a.includes('--resume') }) + '\\n')
 console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { reply: 'ok', edits: [], comments: [] } }))
 `, { mode: 0o755 })
   process.env.REDLINE_CLAUDE = cli
@@ -139,7 +139,7 @@ function projectWith(t: { after: (fn: () => void) => void }, text: string, cli?:
   t.after(() => { state.threads.length = 0; state.sessions = {}; delete process.env.REDLINE_CLAUDE; fs.rmSync(project.root, { recursive: true }) })
   if (!cli) return
   process.env.REDLINE_CLAUDE = path.join(project.root, 'cli.mjs')
-  fs.writeFileSync(process.env.REDLINE_CLAUDE, `#!/usr/bin/env node\nimport fs from 'node:fs'\nconst prompt = process.argv[process.argv.indexOf('-p') + 1]\nconst answer = (reply) => console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { reply, edits: [], comments: [] } }))\n${cli}\n`, { mode: 0o755 })
+  fs.writeFileSync(process.env.REDLINE_CLAUDE, `#!/usr/bin/env node\nimport fs from 'node:fs'\nconst prompt = JSON.parse((await new Promise((r) => process.stdin.once('data', r))).toString().split('\\n')[0]).message.content\nconst answer = (reply) => console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { reply, edits: [], comments: [] } }))\n${cli}\n`, { mode: 0o755 })
 }
 /** A thread on a.md with these edits waiting. */
 function threadOn(t: { after: (fn: () => void) => void }, text: string, edits: [string, string][] = []): Thread {
@@ -261,4 +261,37 @@ test('a review shows the AI the diff, and with no changes there is nothing to re
   assert.match(prompt, /\+new line/)
   assert.match(prompt, /only what the user changed/)
   assert.throws(() => review('a.md', '', ''), /No changes/)
+})
+
+test('a reply sent while the AI works reaches the running turn', async (t) => {
+  project.root = fs.mkdtempSync(path.join(os.tmpdir(), 'redline-'))
+  t.after(() => { state.threads.length = 0; state.sessions = {}; delete process.env.REDLINE_CLAUDE; fs.rmSync(project.root, { recursive: true }) })
+  fs.writeFileSync(path.join(project.root, 'a.md'), 'Some text.')
+  // a stand-in CLI that acts as the real one on a steer with priority "now": the running turn ends without an answer,
+  // then the steer's own turn answers, here with the steer's text
+  const cli = path.join(project.root, 'cli.mjs')
+  fs.writeFileSync(cli, `#!/usr/bin/env node
+import readline from 'node:readline'
+const got = []
+for await (const line of readline.createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line)
+  got.push(message)
+  if (got.length === 2) {
+    console.log(JSON.stringify({ type: 'result', is_error: false, subtype: 'success' }))
+    console.log(JSON.stringify({ type: 'result', is_error: false, structured_output: { reply: message.priority + ': ' + message.message.content, edits: [], comments: [] } }))
+  }
+}
+`, { mode: 0o755 })
+  process.env.REDLINE_CLAUDE = cli
+
+  const thread = comment('a.md', null, 0, 'First.')
+  while (thread.run !== 'running') await new Promise((resolve) => setTimeout(resolve, 10))
+  await new Promise((resolve) => setTimeout(resolve, 50)) // the run has started
+  reply(thread.id, 'Shorter, please.')
+  while (thread.run) await new Promise((resolve) => setTimeout(resolve, 10))
+
+  assert.equal(thread.error, undefined)
+  assert.deepEqual(thread.messages.map((m) => m.role), ['user', 'user', 'ai'])
+  // the interrupted turn's empty result did not end the run, and the steer went as a turn of its own
+  assert.match(thread.messages[2].text, /^now: [\s\S]*Shorter, please\.$/)
 })
