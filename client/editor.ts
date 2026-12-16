@@ -1,15 +1,17 @@
 // The CodeMirror editor: source text with thread anchors and proposed edits drawn into it.
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, StateEffect, StateField, type Extension } from '@codemirror/state'
-import { Decoration, WidgetType, keymap, type DecorationSet } from '@codemirror/view'
+import { Decoration, WidgetType, keymap, showTooltip, type DecorationSet, type Tooltip } from '@codemirror/view'
 import { HighlightStyle, StreamLanguage, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { markdown } from '@codemirror/lang-markdown'
 import { commonEnds } from '../server/text.ts'
+import { onEnter } from './api.ts'
+import { searchPanelOpen } from '@codemirror/search'
 import { searchBar } from './search.ts'
 
-/** A stretch of the document drawn for a thread; `insert` adds proposed text after it. */
-export type Mark = { from: number; to: number; cls: string; thread: string; insert?: string }
+/** A stretch of the document drawn for a thread; `insert` adds proposed text after it, `dot` a small clickable marker titled with it. */
+export type Mark = { from: number; to: number; cls: string; thread: string; insert?: string; dot?: string }
 export type Selection = { from: number; to: number; text: string }
 
 class Inserted extends WidgetType {
@@ -30,6 +32,27 @@ class Inserted extends WidgetType {
   }
 }
 
+/** A resolved thread's place in the text: a click opens it again. */
+class Dot extends WidgetType {
+  title: string
+  thread: string
+  constructor(title: string, thread: string) {
+    super()
+    this.title = title
+    this.thread = thread
+  }
+  eq(other: Dot) { return other.title === this.title && other.thread === this.thread }
+  toDOM() {
+    const span = document.createElement('span')
+    span.className = 'rl-dot'
+    span.dataset.thread = this.thread
+    span.title = this.title
+    return span
+  }
+  // let the editor's click handler see clicks on it
+  ignoreEvent() { return false }
+}
+
 const setMarks = StateEffect.define<Mark[]>()
 const marksField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
@@ -43,6 +66,7 @@ const marksField = StateField.define<DecorationSet>({
         .flatMap((mark) => [
           ...(mark.to > mark.from ? [Decoration.mark({ class: mark.cls, attributes: { 'data-thread': mark.thread } }).range(mark.from, mark.to)] : []),
           ...(mark.insert ? [Decoration.widget({ widget: new Inserted(mark.insert, mark.thread), side: 1 }).range(mark.to)] : []),
+          ...(mark.dot ? [Decoration.widget({ widget: new Dot(mark.dot, mark.thread), side: 1 }).range(mark.to)] : []),
         ])
       marks = Decoration.set(ranges, true)
     }
@@ -63,9 +87,39 @@ const languageFor = (file: string): Extension => (/\.(md|markdown)$/i.test(file)
 
 export function createEditor(
   parent: HTMLElement,
-  on: { edit: (text: string) => void; select: (selection: Selection) => void; thread: (id: string) => void; toPdf: (line: number) => void },
+  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean> },
 ) {
   let loading = false
+  /** A box under the selection to comment on it; a click in it takes the keyboard, Esc gives it back. */
+  const askBox = (view: EditorView) => {
+    const dom = document.createElement('div')
+    dom.className = 'rl-ask'
+    const box = dom.appendChild(document.createElement('textarea'))
+    box.rows = 2
+    box.placeholder = 'Comment to start a thread with the AI (Enter sends)'
+    box.setAttribute('aria-label', 'Comment on the selection')
+    const close = () => { view.dispatch({ selection: { anchor: view.state.selection.main.to } }); view.focus() }
+    box.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') return close()
+      onEnter(async () => {
+        const { from, to } = view.state.selection.main
+        // a comment that failed to send stays in the box
+        if (box.value.trim() && (await on.comment(box.value, { from, to, text: view.state.sliceDoc(from, to) }))) close()
+      })(event)
+    })
+    return { dom }
+  }
+  const askField = StateField.define<Tooltip | null>({
+    create: () => null,
+    update(tip, transaction) {
+      // hidden while Cmd+F steps through matches, back when the bar closes on the match
+      const searching = searchPanelOpen(transaction.state)
+      if (!transaction.selection && !transaction.docChanged && searching === searchPanelOpen(transaction.startState)) return tip
+      const { from, to } = transaction.state.selection.main
+      return !searching && transaction.state.sliceDoc(from, to).trim() ? { pos: to, create: askBox } : null
+    },
+    provide: (field) => showTooltip.from(field),
+  })
   const view = new EditorView({
     parent,
     extensions: [
@@ -75,13 +129,10 @@ export function createEditor(
       language.of([]),
       scheme.of([]),
       marksField,
+      askField,
       keymap.of([{ key: 'Mod-j', run: (v) => { on.toPdf(v.state.doc.lineAt(v.state.selection.main.head).number); return true } }]),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !loading) on.edit(update.state.doc.toString())
-        if (update.selectionSet || update.docChanged) {
-          const { from, to } = update.state.selection.main
-          on.select({ from, to, text: update.state.sliceDoc(from, to) })
-        }
       }),
       EditorView.domEventHandlers({
         click: (event) => {

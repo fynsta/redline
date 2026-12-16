@@ -97,6 +97,13 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .cm-editor.cm-focused { outline: none; }
 .rl-anchor { background: var(--mark); border-radius: 2px; cursor: pointer; }
 .rl-anchor.rl-active { background: var(--mark-on); }
+/* a resolved thread still selected: grey like its dot, not the yellow of open work */
+.rl-anchor.rl-active.rl-resolved { background: var(--hover); outline: 1px dashed var(--faint); }
+/* 7px dot, clickable 15px around it */
+.rl-dot { display: inline-block; width: 7px; height: 7px; padding: 4px; margin: -4px -2px; box-sizing: content-box; background-clip: content-box; border-radius: 50%; background-color: var(--faint); vertical-align: super; cursor: pointer; }
+.rl-dot:hover { background-color: var(--accent); }
+.rl-cm .cm-tooltip.rl-ask { padding: 6px; width: 320px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / .12); }
+.rl-ask textarea { min-height: 0; font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 .rl-del { background: var(--red-bg); color: var(--red); text-decoration: line-through; cursor: pointer; }
 .rl-ins { background: var(--green-bg); color: var(--green); cursor: pointer; white-space: pre-wrap; border-radius: 2px; }
 .rl-applied { border-bottom: 2px solid #7fd1a3; cursor: pointer; }
@@ -112,15 +119,15 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 
 .rl-threads { grid-area: threads; overflow: auto; border-left: 1px solid var(--line); padding: 12px; background: var(--panel); }
 .rl-threads > h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin: 0 2px 8px; }
-.rl-composer, .rl-thread { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 1px 2px #0000000a; }
-.rl-composer { margin-bottom: 18px; }
+.rl-thread { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 1px 2px #0000000a; }
+.rl-filters { margin: 0 2px 14px; }
 .rl-hint { color: var(--muted); font-size: 12px; margin: 8px 2px; }
-.rl-composer label { color: var(--muted); font-size: 12px; }
-.rl-scope { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.rl-filters label { color: var(--muted); font-size: 12px; }
 .rl-thread { margin-bottom: 10px; cursor: pointer; transition: box-shadow .12s, border-color .12s; }
 .rl-thread:hover { border-color: light-dark(#cfd2d8, #343c80); }
 .rl-thread.rl-active { border-color: var(--mark-on); box-shadow: 0 0 0 3px var(--mark), 0 4px 14px #00000014; }
 .rl-thread.rl-resolved { opacity: .55; }
+.rl-thread.rl-active.rl-resolved { border-color: var(--faint); box-shadow: none; }
 /* a thread that is not picked: its passage, its last message on one line, and what waits in it */
 .rl-last { position: relative; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rl-badges { gap: 10px; margin-top: 4px; }

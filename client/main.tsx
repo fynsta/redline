@@ -1,10 +1,10 @@
 import { render } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { marked } from 'marked'
-import { createEditor, type Mark, type Selection } from './editor.ts'
+import { createEditor, type Mark } from './editor.ts'
 import { createPdfPane } from './pdf.ts'
 import { locate, commonEnds, diffWords } from '../server/text.ts'
-import { api, listDir, onEnter, setFlush, type Act } from './api.ts'
+import { api, listDir, setFlush, type Act } from './api.ts'
 import { Modal, type ModalState } from './modals.tsx'
 import { ThreadCard } from './thread.tsx'
 import { Icon } from './icons.tsx'
@@ -135,9 +135,15 @@ function editMarks(at: number, edit: any, thread: string): Mark[] {
 function marksFor(threads: any[], file: string, doc: string, active: string | null): Mark[] {
   const marks: Mark[] = []
   for (const thread of threads) {
-    if (thread.status === 'resolved' && thread.id !== active) continue
+    if (thread.status === 'resolved' && thread.id !== active) {
+      const at = thread.file === file && thread.quote ? locate(doc, thread.quote, thread.pos) : -1
+      const last = thread.messages.findLast((message: any) => message.text)?.text ?? ''
+      // only the dot, at the passage's end: the passage itself stays unmarked
+      if (at >= 0) marks.push({ from: at + thread.quote.length, to: at + thread.quote.length, cls: '', thread: thread.id, dot: `Resolved thread${last ? `: ${last.slice(0, 120)}` : ''}` })
+      continue
+    }
     const anchor = thread.file === file && thread.quote ? locate(doc, thread.quote, thread.pos) : -1
-    if (anchor >= 0) marks.push({ from: anchor, to: anchor + thread.quote.length, cls: thread.id === active ? 'rl-anchor rl-active' : 'rl-anchor', thread: thread.id })
+    if (anchor >= 0) marks.push({ from: anchor, to: anchor + thread.quote.length, cls: thread.id === active ? `rl-anchor rl-active rl-${thread.status}` : 'rl-anchor', thread: thread.id })
     const hint = thread.file === file && thread.quote ? (anchor >= 0 ? anchor : thread.pos) : undefined
     for (const edit of thread.edits) {
       if (edit.file !== file) continue
@@ -157,14 +163,12 @@ function App() {
   const [files, setFiles] = useState<string[]>([])
   const [file, setFile] = useState('')
   const [docVersion, setDocVersion] = useState(0)
-  const [selection, setSelection] = useState<Selection>({ from: 0, to: 0, text: '' })
   const [active, setActive] = useState<string | null>(null)
   const [modal, setModal] = useState<ModalState>(null)
   const [gitStatus, setGitStatus] = useState<any>(null)
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null)
   const [showResolved, setShowResolved] = useState(false)
   const [thisFile, setThisFile] = useStored('rl-this-file', false)
-  const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState('')
   const [offline, setOffline] = useState(false)
   const [filter, setFilter] = useState('')
@@ -178,7 +182,6 @@ function App() {
   const editorHost = useRef<HTMLDivElement>(null)
   const pdfHost = useRef<HTMLDivElement>(null)
   const finder = useRef<HTMLInputElement>(null)
-  const composer = useRef<HTMLTextAreaElement>(null)
   const editor = useRef<ReturnType<typeof createEditor>>(undefined)
   const pdf = useRef<ReturnType<typeof createPdfPane>>(undefined)
   const current = useRef('')
@@ -265,16 +268,22 @@ function App() {
         clearTimeout(saveTimer.current)
         saveTimer.current = window.setTimeout(() => act(save), SAVE_DELAY_MS)
       },
-      select: setSelection,
-      thread: setActive,
+      thread: (id) => {
+        setActive(id)
+        setLayout((l) => ({ ...l, hideThreads: false }))
+        // a card that is already active does not scroll itself again
+        requestAnimationFrame(() => document.querySelector(`.rl-threads [data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' }))
+      },
       toPdf: (line) => showInPdf(line),
+      comment: async (text, on) => !!(await startThread({ quote: on.text, pos: on.from, text })),
     })
 
     const onKey = (event: KeyboardEvent) => {
       if (!(MAC ? event.metaKey : event.ctrlKey) || event.shiftKey) return
       // with Alt held the key is another character, so that one goes by its place on the keyboard
       const key = event.altKey ? event.code : event.key.toLowerCase()
-      if (key === 'KeyM') reach('hideThreads', composer)
+      const ask = document.querySelector<HTMLTextAreaElement>('.rl-ask textarea')
+      if (key === 'KeyM' && ask) ask.focus()
       else if (key === 'p') reach('hideTree', finder)
       else if (key === 'b') togglePane('hideTree')
       // api() saves pending typing first; the finished build reloads the PDF
@@ -424,14 +433,15 @@ function App() {
       const { prefix, suffix } = commonEnds(edit.old, edit.new)
       editor.current!.reveal(at + prefix, at + edit.new.length - suffix)
     })
-  const scope = selection.text.trim() ? { quote: selection.text, pos: selection.from } : { quote: null, pos: 0 }
-  const sendComment = () =>
-    act(async () => {
-      if (!draft.trim() || !file) return
-      const id = await api('POST', '/api/comment', { file, ...scope, text: draft })
-      setDraft('')
+  /** Starts a thread on the open file and shows it; undefined if that failed. */
+  function startThread(body: { quote: string | null; pos: number; text: string }) {
+    return act(async () => {
+      const id = await api('POST', '/api/comment', { file: current.current, ...body })
       setActive(id)
+      setLayout((l) => ({ ...l, hideThreads: false }))
+      return id
     })
+  }
   const pull = async () => {
     setBusy('pull')
     const result = await act(() => api('POST', '/api/git/pull'))
@@ -527,21 +537,9 @@ function App() {
       </section>
 
       <aside class="rl-threads" hidden={layout.hideThreads}>
-        <div class="rl-composer">
-          <div class="rl-scope">{scope.quote ? <>On <q>{scope.quote.slice(0, 90)}{scope.quote.length > 90 ? '…' : ''}</q></> : `On ${file || 'no file'}`}</div>
-          <textarea
-            ref={composer}
-            placeholder={`Comment to start a thread with the AI (${MAC ? '⌘⌥' : 'Ctrl+Alt+'}M)`}
-            value={draft}
-            onInput={(event) => setDraft(event.currentTarget.value)}
-            onKeyDown={onEnter(sendComment)}
-          />
-          <div class="rl-row">
-            <label><input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.currentTarget.checked)} /> Show resolved</label>
-            <label title="List only the threads on the open file"><input type="checkbox" checked={thisFile} onChange={(event) => setThisFile(event.currentTarget.checked)} /> This file</label>
-            <span class="rl-grow" />
-            <button class="rl-primary" onClick={sendComment} disabled={!draft.trim() || !file}>Comment</button>
-          </div>
+        <div class="rl-row rl-filters">
+          <label><input type="checkbox" checked={showResolved} onChange={(event) => setShowResolved(event.currentTarget.checked)} /> Show resolved</label>
+          <label title="List only the threads on the open file"><input type="checkbox" checked={thisFile} onChange={(event) => setThisFile(event.currentTarget.checked)} /> This file</label>
         </div>
         <h2>{open.length} open thread{open.length === 1 ? '' : 's'}</h2>
         <div class="rl-row rl-bulk">
