@@ -48,7 +48,7 @@ const KIND: Record<string, string> = { Read: 'read', Grep: 'search', Glob: 'sear
 function StepRow({ step, live }: { step: Step; live?: boolean }) {
   return (
     <li class={`rl-step rl-kind-${KIND[step.tool ?? ''] ?? 'other'}`}>
-      {live ? <i class="rl-spin" /> : <span class="rl-dot" aria-hidden="true" />}
+      {live ? <i class="rl-spin" /> : <span class="rl-stepdot" aria-hidden="true" />}
       <span class="rl-tool">{step.label}</span>
       {step.detail && <span class="rl-detail" title={step.detail}>{step.detail}</span>}
     </li>

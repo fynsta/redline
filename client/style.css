@@ -149,7 +149,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-steplist { list-style: none; margin: 6px 0 0; padding: 0 0 0 4px; border-left: 1px solid var(--line); display: grid; gap: 3px; }
 .rl-step { display: flex; align-items: center; gap: 6px; min-width: 0; padding-left: 6px; }
 .rl-step .rl-spin { margin: 0; flex: none; }
-.rl-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .45; flex: none; margin: 0 2px; }
+.rl-stepdot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .45; flex: none; margin: 0 2px; }
 .rl-tool { flex: none; font-weight: 600; font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line); color: var(--ink); }
 .rl-kind-read .rl-tool { background: light-dark(#e8f0fe, #1c2a5a); border-color: light-dark(#c6d7fb, #2c3f80); }
 .rl-kind-search .rl-tool { background: light-dark(#fdf3e1, #3a2e14); border-color: light-dark(#f2dcb0, #5a4620); }
