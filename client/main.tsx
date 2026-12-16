@@ -277,6 +277,8 @@ function App() {
       if (key === 'KeyM') reach('hideThreads', composer)
       else if (key === 'p') reach('hideTree', finder)
       else if (key === 'b') togglePane('hideTree')
+      // api() saves pending typing first; the finished build reloads the PDF
+      else if (key === 's') act(() => api('POST', '/api/build'))
       else return
       event.preventDefault()
     }

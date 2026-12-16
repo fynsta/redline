@@ -45,6 +45,7 @@ const routes: Record<string, Handler> = {
 
   'GET /api/tex-root': () => ({ root: latex.texRoot() }),
   'POST /api/focus': ({ file }) => latex.setFocus(file),
+  'POST /api/build': () => latex.scheduleBuild(),
   'POST /api/pdf-to-source': ({ page, x, y }) => latex.pdfToSource(page, x, y),
   'POST /api/source-to-pdf': ({ file, line }) => latex.sourceToPdf(file, line),
 

@@ -5,8 +5,9 @@ export const setFlush = (save: () => Promise<void>) => { flush = save }
 export async function api(method: 'GET' | 'POST' | 'PUT', url: string, body?: unknown): Promise<any> {
   if (method !== 'GET' && url !== '/api/file') await flush()
   const response = await fetch(url, method === 'GET' ? {} : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error ?? response.statusText)
+  // 403, 404, 415 and 500 come with an empty body
+  const data = response.headers.get('Content-Type')?.includes('json') ? await response.json() : {}
+  if (!response.ok) throw new Error(data.error ?? `${response.status} ${response.statusText}`)
   return data
 }
 
