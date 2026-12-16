@@ -89,7 +89,9 @@ async function handle(request: http.IncomingMessage, response: http.ServerRespon
   }
   if (url.pathname === '/api/pdf') {
     // ?whole: the download, which waits for a whole-document build when the preview shows one chapter
-    const pdf = url.searchParams.has('whole') ? await latex.wholePdf() : latex.pdfPath()
+    // a GET from another site carries no Origin: only a request from this page may start a build
+    const whole = url.searchParams.has('whole') && (request.headers['sec-fetch-site'] ?? 'same-origin') === 'same-origin'
+    const pdf = whole ? await latex.wholePdf() : latex.pdfPath()
     if (!pdf || !fs.existsSync(pdf)) { response.writeHead(404).end(); return }
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' })
     fs.createReadStream(pdf).pipe(response)
