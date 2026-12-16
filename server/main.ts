@@ -88,7 +88,8 @@ async function handle(request: http.IncomingMessage, response: http.ServerRespon
     return
   }
   if (url.pathname === '/api/pdf') {
-    const pdf = latex.pdfPath()
+    // ?whole: the download, which waits for a whole-document build when the preview shows one chapter
+    const pdf = url.searchParams.has('whole') ? await latex.wholePdf() : latex.pdfPath()
     if (!pdf || !fs.existsSync(pdf)) { response.writeHead(404).end(); return }
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' })
     fs.createReadStream(pdf).pipe(response)

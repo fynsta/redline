@@ -464,6 +464,7 @@ function App() {
             {server.build.status === 'building' ? 'Building PDF…' : server.build.status === 'ok' ? 'PDF up to date' : `PDF failed · ${server.build.errors.length} errors`}
           </button>
         )}
+        {showPdf && <button class="rl-iconbtn" disabled={!server.build.hasPdf} aria-label="Download PDF" title="Download the whole PDF (builds it first when the preview shows one chapter)" onClick={() => Object.assign(document.createElement('a'), { href: '/api/pdf?whole', download: `${server.project.name}.pdf` }).click()}><Icon name="download" /></button>}
         {server.project.git && (
           <>
             <button class="rl-iconbtn" aria-label="History" title="History" onClick={() => setModal({ kind: 'history', file })} disabled={!file}><Icon name="history" /></button>

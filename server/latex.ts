@@ -120,6 +120,19 @@ const seeded = new Map<string, number>()
 let changes = 0
 /** Per chapter folder, the count of changes its PDF is built from. */
 const builtFrom = new Map<string, number>()
+/** Downloads waiting for the next whole-document build, which a chapter-only preview would otherwise skip. */
+const wholeWaiters: ((pdf: string | null) => void)[] = []
+
+/** The whole document's PDF, built first when it lags behind the source; null when that build fails. */
+export function wholePdf(): Promise<string | null> {
+  const root = texRoot()
+  if (!root) return Promise.resolve(null)
+  const pdf = path.join(buildDir(), path.basename(root, '.tex') + '.pdf')
+  if (!building && builtFrom.get(buildDir()) === changes && fs.existsSync(pdf)) return Promise.resolve(pdf)
+  const waiting = new Promise<string | null>((resolve) => wholeWaiters.push(resolve))
+  scheduleBuild(false)
+  return waiting
+}
 
 /**
  * Fingerprint of the aux files in a build folder: what a pass leaves for the next one to read.
@@ -235,7 +248,9 @@ async function runBuild() {
   const chapters = preamble ? includedChapters(root) : []
   const wanted = state.settings.chapterOnly ? chapters.find((chapter) => chapter.file === chapterInView) : undefined
   // a chapter build takes the other chapters' page numbers, labels and the bibliography from a whole build of this run
-  let chapter = wholeBuilds ? wanted : undefined
+  // taken at the start: a download that asks later waits for the build after this one
+  const waiters = wholeWaiters.splice(0)
+  let chapter = wholeBuilds && !waiters.length ? wanted : undefined
   // a folder per chapter: a chapter pass rewrites aux, contents and citation list, which costs the next
   // build of anything else a second pass, and the whole build a biber run
   let out = chapter ? `${whole}-${chapter.arg.replace(/\W+/g, '-')}` : whole
@@ -276,7 +291,8 @@ async function runBuild() {
     if (result.ok) unusablePreambles.add(preamble.hash)
   }
   const { ok, out: log } = result
-  if (ok && !chapter) wholeBuilds++
+  if (ok && !chapter) { wholeBuilds++; builtFrom.set(whole, request) }
+  for (const resolve of waiters) resolve(ok && !chapter ? path.join(whole, path.basename(root, '.tex') + '.pdf') : null)
   shownDir = out
   const errors = errorsIn(log, cwd)
   build.status = ok ? 'ok' : 'failed'

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { build, openProject, type Thread } from '../server/store.ts'
 import { buildNote, edited } from '../server/threads.ts'
-import { buildDir, scheduleBuild, tryBuild } from '../server/latex.ts'
+import { buildDir, pdfPath, scheduleBuild, setFocus, tryBuild, wholePdf } from '../server/latex.ts'
 
 test('buildNote: names the build files and says how the build went', () => {
   assert.equal(buildNote(null, null, null, null), '')
@@ -104,6 +104,47 @@ test('tryBuild: with a proven preamble format, builds only the edited chapters',
     // an edit to the preamble is not in the format: a plain build, which reads the preamble anew
     const inPreamble = await tryBuild(new Map([['main.tex', main.replace('\\begin{document}', '\\usepackage{nosuchpackage}\n\\begin{document}')]]), 't')
     assert.ok(inPreamble?.some((error) => error.file === 'main.tex' && /nosuchpackage/.test(error.message)))
+  } finally {
+    for (const dir of fs.readdirSync(path.dirname(buildDir()))) if (dir.startsWith(path.basename(buildDir()))) fs.rmSync(path.join(path.dirname(buildDir()), dir), { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('wholePdf: builds the whole document when the preview shows one chapter', { skip: !hasFormat }, async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'redline-test-')))
+  fs.mkdirSync(path.join(root, 'ch'))
+  fs.writeFileSync(path.join(root, 'main.tex'), '\\documentclass{article}\n\\begin{document}\n\\include{ch/a}\n\\include{ch/b}\n\\end{document}\n')
+  fs.writeFileSync(path.join(root, 'ch/a.tex'), 'A.\n')
+  fs.writeFileSync(path.join(root, 'ch/b.tex'), 'B.\n')
+  openProject(root)
+  const settled = async () => { do await new Promise((resolve) => setTimeout(resolve, 50)); while (build.status === 'idle' || build.status === 'building') }
+  try {
+    build.status = 'idle'
+    setFocus('ch/a.tex')
+    scheduleBuild()
+    await settled()
+    // the first whole build is followed by the chapter build
+    while (build.chapter !== 'ch/a.tex') await settled()
+    const whole = path.join(buildDir(), 'main.pdf')
+    assert.notEqual(pdfPath(), whole)
+
+    // a change the chapter build leaves out of the whole PDF
+    const changedAt = Date.now()
+    fs.writeFileSync(path.join(root, 'ch/b.tex'), 'B changed.\n')
+    scheduleBuild()
+    await settled()
+    // no whole PDF at all when an earlier test's whole build already let this run start with the chapter
+    assert.ok(!fs.existsSync(whole) || fs.statSync(whole).mtimeMs < changedAt)
+
+    assert.equal(await wholePdf(), whole)
+    assert.ok(fs.statSync(whole).mtimeMs > changedAt)
+    // up to date: no second build
+    const builtAt = fs.statSync(whole).mtimeMs
+    assert.equal(await wholePdf(), whole)
+    assert.equal(fs.statSync(whole).mtimeMs, builtAt)
+    // the preview goes back to the chapter
+    while (build.chapter !== 'ch/a.tex') await settled()
+    assert.notEqual(pdfPath(), whole)
   } finally {
     for (const dir of fs.readdirSync(path.dirname(buildDir()))) if (dir.startsWith(path.basename(buildDir()))) fs.rmSync(path.join(path.dirname(buildDir()), dir), { recursive: true, force: true })
     fs.rmSync(root, { recursive: true, force: true })
