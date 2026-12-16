@@ -204,6 +204,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-history .rl-hint { margin-top: 0; }
 .rl-difftext .file { display: block; margin-top: 14px; padding-bottom: 3px; border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 700; }
 .rl-difftext .file:first-child { margin-top: 0; }
+.rl-tip { position: fixed; z-index: 40; max-width: 320px; padding: 4px 8px; border-radius: 6px; background: var(--ink); color: var(--bg); font-size: 12px; line-height: 1.4; white-space: pre-line; pointer-events: none; box-shadow: 0 4px 16px #00000030; }
 .rl-toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; max-width: 70vw; z-index: 20; cursor: pointer; white-space: pre-wrap; box-shadow: 0 8px 30px #00000040; }
 .rl-toast.rl-error { background: var(--red); }
 
@@ -217,7 +218,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-search button { border-color: transparent; background: none; padding: 1px 6px; border-radius: 5px; font-size: 12px; color: var(--muted); }
 .rl-search button:hover:not(:disabled) { color: var(--ink); }
 .rl-search button[aria-pressed=true] { background: var(--hover); border-color: var(--line); color: var(--ink); }
-.rl-search button[title="Whole word"] { text-decoration: underline; }
+.rl-search button:is([title="Whole word"], [data-tip="Whole word"]) { text-decoration: underline; }
 /* orange, apart from the yellow of thread passages */
 .rl-cm .cm-searchMatch { background: light-dark(#ffe1c2, #5c3510); outline: 0; }
 .rl-cm .cm-searchMatch-selected { background: light-dark(#ffb066, #9a5a16); }

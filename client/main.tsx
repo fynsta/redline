@@ -724,4 +724,42 @@ function App() {
   )
 }
 
+/** Our own tooltip for every `title`, since the browser's waits about a second. While shown, the title moves to data-tip so the native one stays away. */
+const tip = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'rl-tip', id: 'rl-tip', role: 'tooltip', hidden: true }))
+let tipFor: HTMLElement | null = null
+let tipTimer = 0
+let tipClosedAt = 0
+function hideTip() {
+  clearTimeout(tipTimer)
+  if (!tipFor) return
+  if (!tipFor.hasAttribute('title')) tipFor.title = tipFor.dataset.tip!
+  tipFor.removeAttribute('aria-describedby')
+  tipFor = null
+  if (!tip.hidden) tipClosedAt = Date.now()
+  tip.hidden = true
+}
+function showTip(target: EventTarget | null) {
+  if (!(target instanceof Element) || tipFor?.contains(target)) return
+  hideTip()
+  const el = target.closest<HTMLElement>('[title]')
+  if (!el?.title) return
+  tipFor = el
+  el.dataset.tip = el.title
+  el.removeAttribute('title')
+  el.setAttribute('aria-describedby', tip.id)
+  // moving from one tip to the next shows it at once
+  tipTimer = window.setTimeout(() => {
+    const r = el.getBoundingClientRect()
+    tip.textContent = el.dataset.tip!
+    tip.hidden = false
+    const { offsetWidth: w, offsetHeight: h } = tip
+    tip.style.left = `${Math.max(4, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 4))}px`
+    tip.style.top = `${r.bottom + 6 + h > innerHeight ? r.top - 6 - h : r.bottom + 6}px`
+  }, Date.now() - tipClosedAt < 300 ? 0 : 150)
+}
+document.addEventListener('pointerover', (event) => showTip(event.target))
+document.addEventListener('pointerout', (event) => { if (!tipFor?.contains(event.relatedTarget as Node)) hideTip() })
+document.addEventListener('focusin', (event) => { if ((event.target as Element).matches(':focus-visible')) showTip(event.target) })
+for (const type of ['focusout', 'pointerdown', 'keydown', 'scroll']) document.addEventListener(type, hideTip, true)
+
 render(<App />, document.getElementById('app')!)
