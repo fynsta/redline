@@ -7,6 +7,7 @@ import { locate, commonEnds, diffWords } from '../server/text.ts'
 import { api, listDir, onEnter, setFlush, type Act } from './api.ts'
 import { Modal, type ModalState } from './modals.tsx'
 import { ThreadCard } from './thread.tsx'
+import { Icon } from './icons.tsx'
 
 const SAVE_DELAY_MS = 300
 const MAC = /Mac/.test(navigator.platform)
@@ -450,7 +451,7 @@ function App() {
       <header class="rl-top">
         <h1>Redline</h1>
         <span class="rl-project">{server.project.name}</span>
-        <button onClick={() => setModal({ kind: 'review', file })} disabled={!file || !server.project.git}>Review recent changes</button>
+        <button class="rl-iconbtn" aria-label="Review recent changes" title="Review recent changes" onClick={() => setModal({ kind: 'review', file })} disabled={!file || !server.project.git}><Icon name="review" /></button>
         <span class="rl-grow" />
         {offline && <span class="rl-chip rl-build-failed" role="status">Offline · edits save when Redline is back</span>}
         {working > 0 && (
@@ -465,17 +466,17 @@ function App() {
         )}
         {server.project.git && (
           <>
-            <button onClick={() => setModal({ kind: 'history', file })} disabled={!file}>History</button>
-            <button onClick={() => setModal({ kind: 'diff' })}>Changes{gitStatus?.files.length ? ` (${gitStatus.files.length})` : ''}</button>
+            <button class="rl-iconbtn" aria-label="History" title="History" onClick={() => setModal({ kind: 'history', file })} disabled={!file}><Icon name="history" /></button>
+            <button class="rl-iconbtn" aria-label="Changes" title="Changes" onClick={() => setModal({ kind: 'diff' })}><Icon name="changes" />{gitStatus?.files.length || ''}</button>
             {gitStatus?.merging && <button class="rl-danger" onClick={() => act(() => api('POST', '/api/git/abort')).then(refreshGit)}>Abort merge</button>}
-            <button onClick={pull} disabled={!!busy}>{busy === 'pull' ? 'Pulling…' : `Pull${gitStatus?.behind ? ` (${gitStatus.behind})` : ''}`}</button>
-            <button class="rl-primary" onClick={land} disabled={!!busy}>Land</button>
+            <button class="rl-iconbtn" aria-label={busy === 'pull' ? 'Pulling' : 'Pull'} title={busy === 'pull' ? 'Pulling…' : 'Pull'} onClick={pull} disabled={!!busy}>{busy === 'pull' ? <i class="rl-spin" /> : <Icon name="pull" />}{gitStatus?.behind || ''}</button>
+            <button class="rl-primary rl-iconbtn" aria-label="Land" title="Land" onClick={land} disabled={!!busy}><Icon name="land" /></button>
           </>
         )}
         <PaneToggle label={`files (${MAC ? '⌘' : 'Ctrl+'}B)`} x={2} shown={!layout.hideTree} toggle={() => togglePane('hideTree')} />
         <PaneToggle label="preview" x={7.5} shown={previewShown} disabled={!hasPreview} toggle={() => togglePane('hidePreview')} />
         <PaneToggle label="threads" x={10.5} shown={!layout.hideThreads} toggle={() => togglePane('hideThreads')} />
-        <button onClick={() => setModal({ kind: 'settings' })}>Settings</button>
+        <button class="rl-iconbtn" aria-label="Settings" title="Settings" onClick={() => setModal({ kind: 'settings' })}><Icon name="settings" /></button>
       </header>
 
       <nav class="rl-tree" hidden={layout.hideTree}>

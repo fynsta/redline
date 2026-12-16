@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { api, onEnter, type Act } from './api.ts'
 import { diffWords } from '../server/text.ts'
+import { Icon } from './icons.tsx'
 
 /** A proposed edit, word by word. Unchanged text is cut down to the 60 characters next to each change. */
 function Diff({ old, text }: { old: string; text: string }) {
@@ -25,14 +26,14 @@ function EditRow({ thread, edit, change, act }: { thread: any; edit: any; change
       <Diff old={edit.old} text={edit.new} />
       <div class="rl-row">
         {edit.status === 'proposed' && edit.stale && <span class="rl-stale" title="The text this edit replaces has changed. Ask the AI to redo it.">Out of date</span>}
-        {edit.status === 'proposed' && !edit.stale && <button class="rl-primary" onClick={() => send('accept')}>Accept</button>}
+        {edit.status === 'proposed' && !edit.stale && <button class="rl-iconbtn rl-primary" aria-label="Accept" title="Accept" onClick={() => send('accept')}><Icon name="accept" /></button>}
         {edit.status === 'proposed' && !edit.stale && (
           // not a click on the card: that would move the cursor to the thread's passage
           <button title="Accept it and change the new text in the editor" onClick={(event) => { event.stopPropagation(); change(edit) }}>Change</button>
         )}
-        {edit.status === 'proposed' && <button onClick={() => send('reject')}>Reject</button>}
-        {edit.status === 'applied' && <><span class="rl-done">Applied</span><button onClick={() => send('revert')}>Revert</button></>}
-        {edit.status === 'rejected' && <><span class="rl-done">Rejected</span><button onClick={() => send('reopen')}>Undo</button></>}
+        {edit.status === 'proposed' && <button class="rl-iconbtn" aria-label="Reject" title="Reject" onClick={() => send('reject')}><Icon name="reject" /></button>}
+        {edit.status === 'applied' && <><span class="rl-done">Applied</span><button class="rl-iconbtn" aria-label="Revert" title="Revert" onClick={() => send('revert')}><Icon name="undo" /></button></>}
+        {edit.status === 'rejected' && <><span class="rl-done">Rejected</span><button class="rl-iconbtn" aria-label="Undo" title="Undo" onClick={() => send('reopen')}><Icon name="undo" /></button></>}
       </div>
     </div>
   )
@@ -98,13 +99,13 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
               <div class="rl-now"><i class="rl-spin" /> {thread.run === 'queued' ? 'Waiting for a free slot' : (thread.activity.at(-1) ?? 'Thinking')}</div>
             </div>
           )}
-          {thread.run && <button class="rl-link" onClick={() => post('/api/stop')}>Stop</button>}
+          {thread.run && <button class="rl-iconbtn rl-link" aria-label="Stop" title="Stop" onClick={() => post('/api/stop')}><Icon name="stop" /></button>}
           {!thread.run && thread.activity.length > 0 && <Steps lines={thread.activity} />}
           {thread.error && <p class="rl-stale">The AI run failed: {thread.error}</p>}
           {!thread.run && thread.asked && (
             <div class="rl-row">
               {!thread.error && <span class="rl-done">Stopped before an answer.</span>}
-              <button onClick={() => post('/api/retry')}>Retry</button>
+              <button class="rl-iconbtn" aria-label="Retry" title="Retry" onClick={() => post('/api/retry')}><Icon name="retry" /></button>
             </div>
           )}
           {edits()}
@@ -120,8 +121,8 @@ export function ThreadCard({ thread, active, otherFile, onFocus, manage, change,
               <button onClick={sendReply} disabled={!reply.trim() || !!thread.run}>Reply</button>
               {proposed > 1 && <button onClick={() => manage('accept')}>Accept all {proposed}</button>}
               <span class="rl-grow" />
-              <button class="rl-link" onClick={() => confirm('Delete this thread? Applied edits stay in the text.') && manage('delete')}>Delete</button>
-              {thread.status === 'open' ? <button onClick={() => manage('resolve')}>Resolve</button> : <button onClick={() => manage('reopen')}>Reopen</button>}
+              <button class="rl-iconbtn rl-link" aria-label="Delete" title="Delete" onClick={() => confirm('Delete this thread? Applied edits stay in the text.') && manage('delete')}><Icon name="delete" /></button>
+              {thread.status === 'open' ? <button class="rl-iconbtn" aria-label="Resolve" title="Resolve" onClick={() => manage('resolve')}><Icon name="resolve" /></button> : <button class="rl-iconbtn" aria-label="Reopen" title="Reopen" onClick={() => manage('reopen')}><Icon name="retry" /></button>}
             </div>
           </div>
         </>

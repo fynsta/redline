@@ -49,6 +49,10 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-top .rl-danger { border-color: light-dark(#f1b5ae, #7a2a24); }
 .rl-pane { padding: 6px 7px; }
 .rl-pane svg { display: block; }
+.rl-iconbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; }
+.rl-iconbtn .rl-icon, .rl-iconbtn .rl-spin { display: block; margin: 0; }
+.rl-top .rl-primary.rl-iconbtn { padding: 4px 12px; }
+.rl-link.rl-iconbtn { padding: 2px; }
 .rl-pane[aria-pressed="false"] { color: var(--faint); }
 .rl-project { color: var(--muted); margin-right: 10px; }
 .rl-project::before { content: "/"; margin-right: 8px; color: var(--faint); }
