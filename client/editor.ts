@@ -6,6 +6,7 @@ import { HighlightStyle, StreamLanguage, defaultHighlightStyle, syntaxHighlighti
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { markdown } from '@codemirror/lang-markdown'
 import { commonEnds } from '../server/text.ts'
+import { searchBar } from './search.ts'
 
 /** A stretch of the document drawn for a thread; `insert` adds proposed text after it. */
 export type Mark = { from: number; to: number; cls: string; thread: string; insert?: string }
@@ -53,7 +54,7 @@ const marksField = StateField.define<DecorationSet>({
 const language = new Compartment()
 const scheme = new Compartment()
 const dark = [
-  // the editor's own dark looks (cursor, search panel, tooltips); the selection's colour is in style.css
+  // the editor's own dark looks (cursor, tooltips); the selection's colour is in style.css
   EditorView.theme({}, { dark: true }),
   // the syntax colours are made for a white page: on a dark one each is mixed with white
   syntaxHighlighting(HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
@@ -69,6 +70,7 @@ export function createEditor(
     parent,
     extensions: [
       basicSetup,
+      searchBar,
       EditorView.lineWrapping,
       language.of([]),
       scheme.of([]),

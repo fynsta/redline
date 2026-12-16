@@ -181,3 +181,18 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-difftext .file:first-child { margin-top: 0; }
 .rl-toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; max-width: 70vw; z-index: 20; cursor: pointer; white-space: pre-wrap; box-shadow: 0 8px 30px #00000040; }
 .rl-toast.rl-error { background: var(--red); }
+
+/* Cmd+F: search.ts */
+.rl-cm .cm-panels-top { border-bottom: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+.rl-search { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 6px 8px; }
+.rl-search-row { display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
+.rl-search-field { flex: 1 1 140px; min-width: 0; margin-right: 4px; border: 1px solid var(--line); border-radius: 6px; padding: 2px 7px; background: var(--bg); }
+.rl-search-field[aria-invalid=true] { border-color: var(--red); }
+.rl-search-count { margin-right: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rl-search button { border-color: transparent; background: none; padding: 1px 6px; border-radius: 5px; font-size: 12px; color: var(--muted); }
+.rl-search button:hover:not(:disabled) { color: var(--ink); }
+.rl-search button[aria-pressed=true] { background: var(--hover); border-color: var(--line); color: var(--ink); }
+.rl-search button[title="Whole word"] { text-decoration: underline; }
+/* orange, apart from the yellow of thread passages */
+.rl-cm .cm-searchMatch { background: light-dark(#ffe1c2, #5c3510); outline: 0; }
+.rl-cm .cm-searchMatch-selected { background: light-dark(#ffb066, #9a5a16); }
