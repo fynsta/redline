@@ -6,14 +6,14 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { abs, project } from './store.ts'
-import { parse, serialize, shownSource, sourceOf } from './notebook.ts'
+import { giveIds, parse, serialize, shownSource, sourceOf } from './notebook.ts'
 
 const FLUSH_MS = 500
 const START_TIMEOUT_MS = 30_000
 const NO_JUPYTER = "Jupyter did not start. Running cells needs `jupyter server` and a kernel (pip install jupyter-server ipykernel), on the PATH or in the project's .venv."
 
-/** One execution of a cell; `cell` is its id, or in a notebook without ids its index, which follows the cell by its `code`. */
-type Run = { file: string; cell: string | number; code: string; outputs: any[]; count: number | null; timer?: NodeJS.Timeout; clear?: boolean }
+/** One execution of a cell; `cell` is its id. */
+type Run = { file: string; cell: string; code: string; outputs: any[]; count: number | null; timer?: NodeJS.Timeout; clear?: boolean }
 /** `displays`: the outputs a later message may change in place, by their display id. */
 type Kernel = { id: string; socket: WebSocket; runs: Map<string, Run>; displays: Map<string, { run: Run; output: any }> }
 
@@ -22,7 +22,6 @@ const kernels = new Map<string, Promise<Kernel>>()
 /** Runs that are waiting or working. */
 const busy = new Set<Run>()
 
-const key = (cell: any, index: number): string | number => cell.id ?? index
 const read = (file: string) => parse(fs.readFileSync(abs(file), 'utf8'))
 
 /** Writes what the runs have so far into their cells. */
@@ -31,14 +30,7 @@ function save(file: string, runs: Run[]) {
   try {
     const notebook = read(file)
     for (const run of runs) {
-      // a notebook without ids (format before 4.5): a cell added or removed above has moved this one, which is found again by its code
-      if (typeof run.cell === 'number' && sourceOf(notebook.cells[run.cell] ?? {}) !== run.code) {
-        const from = run.cell
-        // of cells with the same code, the nearest
-        const moved = notebook.cells.flatMap((cell: any, index: number) => (cell.cell_type === 'code' && sourceOf(cell) === run.code ? [index] : [])).sort((a: number, b: number) => Math.abs(a - from) - Math.abs(b - from))[0]
-        if (moved !== undefined) run.cell = moved
-      }
-      const cell = notebook.cells.find((cell: any, index: number) => key(cell, index) === run.cell)
+      const cell = notebook.cells.find((cell: any) => cell.id === run.cell)
       if (cell?.cell_type === 'code') Object.assign(cell, { outputs: run.outputs, execution_count: run.count })
     }
     fs.writeFileSync(abs(file), serialize(notebook))
@@ -165,18 +157,20 @@ export function shown(file: string) {
       source: shownSource(cell),
       count: cell.execution_count ?? null,
       outputs: cell.outputs ?? [],
-      busy: [...busy].some((run) => run.file === file && run.cell === key(cell, index)),
+      busy: [...busy].some((run) => run.file === file && run.cell === cell.id),
     })),
   }
 }
 
 /** Sends code cells to the notebook's kernel, starting it if needed: the cells at `indexes`, or all. Returns once they are queued. */
 export async function run(file: string, indexes?: number[]) {
+  const notebook = read(file)
+  const picked = notebook.cells.filter((cell: any, index: number) => cell.cell_type === 'code' && sourceOf(cell).trim() && (!indexes || indexes.includes(index)))
+  if (!picked.length) return
+  // a run is told from the others by its cell's id; a notebook from before format 4.5 has none and gets them here
+  if (giveIds(notebook)) fs.writeFileSync(abs(file), serialize(notebook))
   const waiting = new Set([...busy].filter((run) => run.file === file).map((run) => run.cell))
-  const runs = read(file).cells.flatMap((cell: any, index: number) => {
-    if (cell.cell_type !== 'code' || !sourceOf(cell).trim() || (indexes && !indexes.includes(index)) || waiting.has(key(cell, index))) return []
-    return [{ file, cell: key(cell, index), code: sourceOf(cell), outputs: [], count: null }]
-  }) as Run[]
+  const runs: Run[] = picked.filter((cell: any) => !waiting.has(cell.id)).map((cell: any) => ({ file, cell: cell.id, code: sourceOf(cell), outputs: [], count: null }))
   if (!runs.length) return
   for (const run of runs) busy.add(run)
   save(file, runs)

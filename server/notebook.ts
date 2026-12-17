@@ -21,6 +21,15 @@ export const toText = (notebook: any): string => notebook.cells.map((cell: any) 
 /** Index of the cell that holds the end of `before`, the text up to the cursor; -1 above the first marker. */
 export const cellAt = (before: string) => before.split('\n').filter((line) => CELL.test(line)).length - 1
 
+const newId = () => crypto.randomUUID().slice(0, 8)
+/** Gives every cell an id, which makes the notebook one of format 4.5, as Jupyter does when it saves one; true if any was missing. */
+export function giveIds(notebook: any): boolean {
+  const without = notebook.cells.filter((cell: any) => !cell.id)
+  for (const cell of without) cell.id = newId()
+  if (without.length) notebook.nbformat_minor = Math.max(notebook.nbformat_minor ?? 0, 5)
+  return without.length > 0
+}
+
 type Like = { type: string; source: string }
 /**
  * For each wanted cell, the index of the old cell it continues, or -1. A cell that reads the same pairs wherever it
@@ -71,7 +80,7 @@ export function fromText(text: string, notebook: any, attic: any[] = []): any {
     if (found) return { ...found, source }
     return {
       cell_type: want.type,
-      ...(notebook.nbformat === 4 && notebook.nbformat_minor >= 5 ? { id: crypto.randomUUID().slice(0, 8) } : {}),
+      ...(notebook.nbformat === 4 && notebook.nbformat_minor >= 5 ? { id: newId() } : {}),
       metadata: {},
       source,
       ...(want.type === 'code' ? { execution_count: null, outputs: [] } : {}),

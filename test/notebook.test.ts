@@ -79,3 +79,12 @@ test('a code line that reads like a marker stays in its cell: it is shown with a
   assert.equal(text, '# %% [code]\n# %% [code]\\\nx = 1\n# %% [markdown]\\\\')
   assert.equal(fromText(text, nb).cells[0], nb.cells[0])
 })
+
+test('giving ids: a notebook from before format 4.5 becomes one of 4.5, and one with ids is left alone', async () => {
+  const { giveIds } = await import('../server/notebook.ts')
+  const old = notebook([code('a'), code('b', { id: 'kept' })], 2)
+  assert.equal(giveIds(old), true)
+  assert.match(old.cells[0].id, /^[a-z0-9]{8}$/)
+  assert.deepEqual([old.cells[1].id, old.nbformat_minor], ['kept', 5])
+  assert.equal(giveIds(old), false)
+})
