@@ -1,5 +1,38 @@
 // What a notebook cell shows besides its source: outputs, and HTML in a frame where no script runs.
-import { marked } from 'marked'
+import { Marked } from 'marked'
+import katex from 'katex'
+
+const tex = (text: string, displayMode: boolean) => katex.renderToString(text, { displayMode, throwOnError: false })
+// LaTeX as Jupyter reads it in Markdown: $…$ in a line, $$…$$ and \begin{…}…\end{…} set apart.
+// An opening $ is followed by no space and a closing one by no digit, so "$5 and $6" stays a price.
+const INLINE = /^\$\$([\s\S]+?)\$\$|^\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/
+const BLOCK = /^\$\$([\s\S]+?)\$\$(?:\n|$)|^(\\begin\{([a-z]+\*?)\}[\s\S]+?\\end\{\3\})(?:\n|$)/
+const markdown = new Marked({
+  extensions: [
+    {
+      name: 'math',
+      level: 'inline',
+      start: (src) => src.indexOf('$'),
+      tokenizer: (src) => {
+        const found = INLINE.exec(src)
+        if (found) return { type: 'math', raw: found[0], html: tex(found[1] ?? found[2], found[1] !== undefined) }
+      },
+      renderer: (token) => token.html,
+    },
+    {
+      name: 'mathBlock',
+      level: 'block',
+      start: (src) => src.search(/\$\$|\\begin\{/),
+      tokenizer: (src) => {
+        const found = BLOCK.exec(src)
+        if (found) return { type: 'mathBlock', raw: found[0], html: tex(found[1] ?? found[2], true) }
+      },
+      renderer: (token) => token.html,
+    },
+  ],
+})
+/** A text cell's Markdown as HTML, its LaTeX math set by KaTeX. */
+export const render = (source: string) => markdown.parse(source) as string
 
 export type Cell = { type: string; source: string; count: number | null; outputs: any[]; busy: boolean }
 
@@ -16,7 +49,7 @@ export function frame(html: string, resized: () => void) {
   const el = document.createElement('iframe')
   el.setAttribute('sandbox', 'allow-same-origin')
   // the scheme as it is now; main.tsx tells the frames when Settings changes it
-  el.srcdoc = `<style>:root{color-scheme:${document.documentElement.style.colorScheme || 'light dark'}}body{display:flow-root;margin:0;font:15px/1.6 Georgia,serif;color:light-dark(#1f2328,#eef1fb)}h1,h2,h3{line-height:1.25}code,pre{font:13px ui-monospace,monospace}img{max-width:100%}table{border-collapse:collapse;font:12.5px ui-monospace,monospace}td,th{padding:.2em .6em;text-align:right}</style>${html}`
+  el.srcdoc = `<style>:root{color-scheme:${document.documentElement.style.colorScheme || 'light dark'}}body{display:flow-root;margin:0;font:15px/1.6 Georgia,serif;color:light-dark(#1f2328,#eef1fb)}h1,h2,h3{line-height:1.25}code,pre{font:13px ui-monospace,monospace}img{max-width:100%}table{border-collapse:collapse;font:12.5px ui-monospace,monospace}td,th{padding:.2em .6em;text-align:right}.katex-display{overflow:auto hidden;padding:2px 0}</style><link rel="stylesheet" href="/katex.min.css">${html}`
   el.addEventListener('load', () => {
     const { body, documentElement: root } = el.contentDocument!
     new ResizeObserver(() => {
@@ -38,6 +71,8 @@ export function outputDom(out: any, resized: () => void): HTMLElement {
   if (image) return Object.assign(document.createElement('img'), { className: 'rl-out', src: `data:${image};base64,${joined(data[image]).replace(/\s/g, '')}`, onload: resized })
   const rich = data['image/svg+xml'] ?? data['text/html']
   if (rich) return frame(joined(rich), resized)
-  if (data['text/markdown']) return frame(marked.parse(joined(data['text/markdown'])) as string, resized)
+  if (data['text/markdown']) return frame(render(joined(data['text/markdown'])), resized)
+  // as SymPy shows a result: LaTeX with its own $ around it
+  if (data['text/latex']) return frame(render(joined(data['text/latex'])), resized)
   return pre(joined(data['text/plain']))
 }

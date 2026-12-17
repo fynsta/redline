@@ -3,9 +3,8 @@
 // (see server/notebook.ts), so threads and edits work on it as on any file.
 import { Prec, StateEffect, StateField, type EditorState, type Extension, type Range, type Text } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view'
-import { marked } from 'marked'
 import { CELL, marker, pair } from '../server/notebook.ts'
-import { frame, outputDom, type Cell } from './notebook.ts'
+import { frame, outputDom, render, type Cell } from './notebook.ts'
 
 /** What the notebook file holds for each cell: outputs, count, whether it runs. */
 export const setCells = StateEffect.define<Cell[]>()
@@ -117,7 +116,7 @@ export function cellView(options: Options): Extension {
     eq(other: Rendered) { return other.source === this.source }
     toDOM(view: EditorView) {
       const el = Object.assign(document.createElement('div'), { className: 'rl-md', title: 'Click to edit' })
-      el.append(frame(marked.parse(this.source) as string, () => view.requestMeasure()))
+      el.append(frame(render(this.source), () => view.requestMeasure()))
       el.addEventListener('mousedown', (event) => {
         event.preventDefault()
         view.dispatch({ selection: { anchor: view.posAtDOM(el) } })

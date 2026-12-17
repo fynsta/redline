@@ -88,3 +88,19 @@ test('giving ids: a notebook from before format 4.5 becomes one of 4.5, and one 
   assert.deepEqual([old.cells[1].id, old.nbformat_minor], ['kept', 5])
   assert.equal(giveIds(old), false)
 })
+
+test('a text cell renders Markdown with its LaTeX math, and leaves prices and code alone', async () => {
+  const { render } = await import('../client/notebook.ts')
+  const html = render('# Title\n\nEuler: $e^{i\\pi} + 1 = 0$ and *so on*.\n\n$$\n\\int_0^1 x_i \\, dx\n$$\n\n\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}')
+  assert.match(html, /<h1>Title<\/h1>/)
+  assert.match(html, /<em>so on<\/em>/)
+  assert.equal(html.match(/class="katex"/g)?.length, 3)
+  assert.equal(html.match(/class="katex-display"/g)?.length, 2)
+  assert.doesNotMatch(html, /katex-error|\$/)
+  // the underscores of a formula are no emphasis
+  assert.doesNotMatch(render('$a_1 + b_2$'), /<em>/)
+  assert.doesNotMatch(render('It costs $5 and then $6.'), /katex/)
+  assert.doesNotMatch(render('Run `echo $HOME $PATH` now'), /katex/)
+  // a formula KaTeX cannot read is shown as it stands, marked as an error
+  assert.match(render('$\\notacommand{x}$'), /notacommand/)
+})

@@ -11,7 +11,7 @@ import * as kernel from './kernel.ts'
 import { isNotebook, parse, serialize } from './notebook.ts'
 
 const DIST = path.join(import.meta.dirname, '..', 'dist')
-const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.map': 'application/json' }
+const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.map': 'application/json', '.woff2': 'font/woff2' }
 
 type Handler = (body: any, query: URLSearchParams) => unknown
 const routes: Record<string, Handler> = {
