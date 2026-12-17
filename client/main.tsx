@@ -431,6 +431,8 @@ function App() {
   }, [file, server.project.name])
   useEffect(() => {
     document.documentElement.style.colorScheme = scheme
+    // a notebook's frames are documents of their own
+    for (const frame of document.querySelectorAll<HTMLIFrameElement>('.rl-cm iframe')) frame.contentDocument!.documentElement.style.colorScheme = scheme
     const system = matchMedia('(prefers-color-scheme: dark)')
     const apply = () => editor.current!.setDark(scheme === 'dark' || (scheme === 'light dark' && system.matches))
     apply()

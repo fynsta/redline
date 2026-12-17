@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { runClaude } from './claude.ts'
 import { parseConflicts, resolveConflicts, fitDiff } from './text.ts'
 import { project, state, merge, withJob, changed, abs } from './store.ts'
@@ -13,14 +13,15 @@ const DIFF_CHARS_FOR_REVIEW = 40000
 const LOG_COMMITS = 1000
 
 // Diffs show a notebook as the text the editor shows, not as its JSON: git is told so for each command, and the project's own configuration stays as it is.
-// shortcut: this takes the place of the user's global attributes file in Redline's diffs, and breaks on an install path with a single quote in it
-// a file of Redline's own, not one written to a shared temporary folder, where another user could plant it
-const ATTRIBUTES = path.join(import.meta.dirname, 'notebook.gitattributes')
-const NOTEBOOK_DIFF = ['-c', `core.attributesFile=${ATTRIBUTES}`, '-c', `diff.redline-notebook.textconv='${process.execPath}' '${path.join(import.meta.dirname, 'nbtext.ts')}'`]
+// The attributes file takes the place of the user's global one for these commands, so `detect` swaps in a copy that holds theirs too.
+const OWN_ATTRIBUTES = path.join(import.meta.dirname, 'notebook.gitattributes')
+let attributes = OWN_ATTRIBUTES
+const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+const textconv = `diff.redline-notebook.textconv=${quoted(process.execPath)} ${quoted(path.join(import.meta.dirname, 'nbtext.ts'))}`
 
 export function git(args: string[], cwd = project.gitRoot!, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) =>
-    execFile('git', [...NOTEBOOK_DIFF, ...args], { cwd, maxBuffer: 64 << 20, env: env && { ...process.env, ...env } }, (error, stdout, stderr) =>
+    execFile('git', ['-c', `core.attributesFile=${attributes}`, '-c', textconv, ...args], { cwd, maxBuffer: 64 << 20, env: env && { ...process.env, ...env } }, (error, stdout, stderr) =>
       error ? reject(new Error((stderr || stdout || error.message).trim())) : resolve(stdout),
     ),
   )
@@ -30,6 +31,16 @@ const tryGit = (args: string[], cwd?: string) => git(args, cwd).catch(() => '')
 export async function detect(root: string) {
   project.gitRoot = (await tryGit(['rev-parse', '--show-toplevel'], root)).trim() || null
   if (!project.gitRoot) return
+  let theirs = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'git', 'attributes')
+  // not through git(), whose own setting would be the answer; git fails when none is set
+  try { theirs = execFileSync('git', ['config', '--get', '--type=path', 'core.attributesFile'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || theirs } catch { /* the default place */ }
+  if (fs.statSync(theirs, { throwIfNoEntry: false })?.isFile()) {
+    // in the user's own folder, not a shared temporary one where another user could plant the file
+    const both = path.join(os.homedir(), '.redline', 'gitattributes')
+    fs.mkdirSync(path.dirname(both), { recursive: true })
+    fs.writeFileSync(both, `${fs.readFileSync(theirs, 'utf8')}\n${fs.readFileSync(OWN_ATTRIBUTES, 'utf8')}`)
+    attributes = both
+  }
   project.superproject = (await tryGit(['rev-parse', '--show-superproject-working-tree'])).trim() || null
   // threads stay out of git unless the user removes this line
   const exclude = path.resolve(project.gitRoot, (await git(['rev-parse', '--git-path', 'info/exclude'])).trim())

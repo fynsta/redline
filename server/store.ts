@@ -108,14 +108,10 @@ export function readText(rel: string) {
 }
 /** Code cells with outputs that a save removed from a notebook, kept while Redline runs: an undone delete or a pasted cell gets them back. */
 const attic = new Map<string, any[]>()
-const ATTIC_CELLS = 50
 export function writeText(rel: string, text: string) {
   if (!isNotebook(rel)) return fs.writeFileSync(abs(rel), text)
-  const before = parse(fs.readFileSync(abs(rel), 'utf8'))
-  const kept = attic.get(rel) ?? []
-  const after = fromText(text, before, kept)
-  attic.set(rel, [...kept, ...before.cells].filter((cell) => cell.outputs?.length && !after.cells.includes(cell)).slice(-ATTIC_CELLS))
-  fs.writeFileSync(abs(rel), serialize(after))
+  if (!attic.has(rel)) attic.set(rel, [])
+  fs.writeFileSync(abs(rel), serialize(fromText(text, parse(fs.readFileSync(abs(rel), 'utf8')), attic.get(rel))))
 }
 
 export function tree(dir = ''): string[] {

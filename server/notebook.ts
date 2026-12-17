@@ -2,9 +2,8 @@
 // No Node imports: the client uses the markers too.
 
 export const isNotebook = (file: string) => /\.ipynb$/i.test(file)
-// shortcut: a source line that reads exactly like a marker splits its cell on the next save; escape such lines if a notebook ever holds one
 export const CELL = /^# %% \[(markdown|code|raw)\]$/
-const marker = (type: string) => `# %% [${type}]`
+export const marker = (type: string) => `# %% [${type}]`
 
 export const sourceOf = (cell: any): string => (Array.isArray(cell.source) ? cell.source.join('') : cell.source ?? '')
 
@@ -12,7 +11,12 @@ export const parse = (raw: string): any => (raw.trim() ? JSON.parse(raw) : { cel
 /** As Jupyter writes it, so a save changes only the lines of the cells that changed. */
 export const serialize = (notebook: any) => JSON.stringify(notebook, null, 1) + '\n'
 
-export const toText = (notebook: any): string => notebook.cells.map((cell: any) => `${marker(cell.cell_type)}\n${sourceOf(cell)}`).join('\n')
+// a source line that reads like a marker is shown with a backslash after it, and a line shown so loses one when saved
+const LIKE_MARKER = /^# %% \[(markdown|code|raw)\]\\*$/gm
+/** A cell's source as the text holds it. */
+export const shownSource = (cell: any) => sourceOf(cell).replace(LIKE_MARKER, '$&\\')
+
+export const toText = (notebook: any): string => notebook.cells.map((cell: any) => `${marker(cell.cell_type)}\n${shownSource(cell)}`).join('\n')
 
 /** Index of the cell that holds the end of `before`, the text up to the cursor; -1 above the first marker. */
 export const cellAt = (before: string) => before.split('\n').filter((line) => CELL.test(line)).length - 1
@@ -48,12 +52,13 @@ export function cellsOf(text: string): Like[] {
     else if (!cells.length) cells.push({ type: 'markdown', lines: [line] })
     else cells.at(-1)!.lines.push(line)
   }
-  return text ? cells.map((cell) => ({ type: cell.type, source: cell.lines.join('\n') })) : []
+  return text ? cells.map((cell) => ({ type: cell.type, source: cell.lines.join('\n').replace(LIKE_MARKER, (line) => line.slice(0, -1)) })) : []
 }
 
+const ATTIC_CELLS = 50
 /**
  * The notebook with its cells' sources taken from `text`. A cell that is still there keeps its outputs, id and metadata;
- * `attic` holds cells removed earlier, for one that comes back.
+ * `attic` holds cells removed earlier, for one that comes back, and is left holding those this text removes.
  */
 export function fromText(text: string, notebook: any, attic: any[] = []): any {
   const old: any[] = [...notebook.cells, ...attic]
@@ -72,5 +77,7 @@ export function fromText(text: string, notebook: any, attic: any[] = []): any {
       ...(want.type === 'code' ? { execution_count: null, outputs: [] } : {}),
     }
   })
+  // only cells with outputs are worth keeping, and only the latest
+  attic.splice(0, attic.length, ...old.filter((cell, index) => cell.outputs?.length && !pairs.includes(index)).slice(-ATTIC_CELLS))
   return { ...notebook, cells }
 }

@@ -15,7 +15,7 @@ const joined = (text: string | string[] | undefined) => [text ?? ''].flat().join
 export function frame(html: string, resized: () => void) {
   const el = document.createElement('iframe')
   el.setAttribute('sandbox', 'allow-same-origin')
-  // shortcut: the scheme is read when the frame is made, so a forced theme change shows after the file is opened again
+  // the scheme as it is now; main.tsx tells the frames when Settings changes it
   el.srcdoc = `<style>:root{color-scheme:${document.documentElement.style.colorScheme || 'light dark'}}body{display:flow-root;margin:0;font:15px/1.6 Georgia,serif;color:light-dark(#1f2328,#eef1fb)}h1,h2,h3{line-height:1.25}code,pre{font:13px ui-monospace,monospace}img{max-width:100%}table{border-collapse:collapse;font:12.5px ui-monospace,monospace}td,th{padding:.2em .6em;text-align:right}</style>${html}`
   el.addEventListener('load', () => {
     const { body, documentElement: root } = el.contentDocument!

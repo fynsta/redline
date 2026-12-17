@@ -12,6 +12,17 @@ import type { Cell } from './notebook.ts'
 import { python } from '@codemirror/legacy-modes/mode/python'
 import { r } from '@codemirror/legacy-modes/mode/r'
 import { julia } from '@codemirror/legacy-modes/mode/julia'
+import { javascript, typescript } from '@codemirror/legacy-modes/mode/javascript'
+import { c, cpp, csharp, java, kotlin, scala } from '@codemirror/legacy-modes/mode/clike'
+import { standardSQL } from '@codemirror/legacy-modes/mode/sql'
+import { shell } from '@codemirror/legacy-modes/mode/shell'
+import { ruby } from '@codemirror/legacy-modes/mode/ruby'
+import { rust } from '@codemirror/legacy-modes/mode/rust'
+import { go } from '@codemirror/legacy-modes/mode/go'
+import { haskell } from '@codemirror/legacy-modes/mode/haskell'
+import { lua } from '@codemirror/legacy-modes/mode/lua'
+import { octave } from '@codemirror/legacy-modes/mode/octave'
+import { fSharp, oCaml } from '@codemirror/legacy-modes/mode/mllike'
 import { onEnter } from './api.ts'
 import { searchPanelOpen } from '@codemirror/search'
 import { searchBar } from './search.ts'
@@ -90,12 +101,15 @@ const dark = [
   // the syntax colours are made for a white page: on a dark one each is mixed with white
   syntaxHighlighting(HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
 ]
-// shortcut: code cells are highlighted as Python, R or Julia, another kernel's as Python; add its mode here
-const MODES: Record<string, StreamParser<unknown>> = { python, r, julia }
+// by the language a notebook's kernel names, in lower case; one that is not here is highlighted as Python
+const MODES: Record<string, StreamParser<any>> = {
+  python, r, julia, javascript, typescript, c, java, kotlin, scala, ruby, rust, go, haskell, lua, octave,
+  'c++': cpp, 'c#': csharp, 'f#': fSharp, ocaml: oCaml, sql: standardSQL, bash: shell, sh: shell, matlab: octave,
+}
 // as CodeMirror copies a mode's state that has no copyState of its own
 const copy = (state: any) => Object.fromEntries(Object.entries(state).map(([name, value]) => [name, Array.isArray(value) ? value.slice() : value]))
 /** A notebook's text: code cells in the kernel's language, Markdown cells with their main marks. */
-const notebook = (mode: StreamParser<unknown>) =>
+const notebook = (mode: StreamParser<any>) =>
   StreamLanguage.define<{ type: string; inner: unknown }>({
     startState: (indent) => ({ type: 'markdown', inner: mode.startState!(indent) }),
     copyState: (state) => ({ type: state.type, inner: mode.copyState ? mode.copyState(state.inner) : copy(state.inner) }),
@@ -120,8 +134,12 @@ const notebook = (mode: StreamParser<unknown>) =>
       return null
     },
   })
-const notebooks = Object.fromEntries(Object.entries(MODES).map(([name, mode]) => [name, notebook(mode)]))
-const languageFor = (file: string): Extension => (isNotebook(file) ? notebooks.python : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? StreamLanguage.define(stex) : [])
+const notebooks: Record<string, Extension> = {}
+const notebookIn = (code: string) => {
+  const name = code.toLowerCase()
+  return (notebooks[name] ??= notebook(MODES[name] ?? python))
+}
+const languageFor = (file: string): Extension => (isNotebook(file) ? notebookIn('python') : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? StreamLanguage.define(stex) : [])
 
 export function createEditor(
   parent: HTMLElement,
@@ -227,7 +245,7 @@ export function createEditor(
       loading = false
     },
     /** What the open notebook's file holds for each cell, and the language of its code. */
-    setCells: (data: Cell[], code: string) => view.dispatch({ effects: [setCells.of(data), language.reconfigure(notebooks[code] ?? notebooks.python)] }),
+    setCells: (data: Cell[], code: string) => view.dispatch({ effects: [setCells.of(data), language.reconfigure(notebookIn(code))] }),
     setMarks: (marks: Mark[]) => view.dispatch({ effects: setMarks.of(marks) }),
     /** Puts the cursor at `pos`, or selects up to `to`, and takes the keyboard. */
     reveal(pos: number, to = pos) {

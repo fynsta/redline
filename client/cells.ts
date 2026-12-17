@@ -4,7 +4,7 @@
 import { Prec, StateEffect, StateField, type EditorState, type Extension, type Range, type Text } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view'
 import { marked } from 'marked'
-import { CELL, pair } from '../server/notebook.ts'
+import { CELL, marker, pair } from '../server/notebook.ts'
 import { frame, outputDom, type Cell } from './notebook.ts'
 
 /** What the notebook file holds for each cell: outputs, count, whether it runs. */
@@ -53,7 +53,6 @@ export function cellView(options: Options): Extension {
     toDOM(view: EditorView) {
       const { index, type } = this
       const span = () => spans(view.state.doc)[index]
-      const marker = (kind: string) => `# %% [${kind}]`
       const el = Object.assign(document.createElement('div'), { className: 'rl-cellhead' })
       if (type === 'code') {
         el.append(button('▶', 'Run this cell (Shift+Enter)', () => options.run(index)), Object.assign(document.createElement('span'), { textContent: this.count }))
@@ -77,7 +76,7 @@ export function cellView(options: Options): Extension {
         view.focus()
       }
       acts.append(
-        button(type[0].toUpperCase() + type.slice(1),`Change to a ${other} cell`, () => view.dispatch({ changes: { from: span().head, to: view.state.doc.lineAt(span().head).to, insert: marker(other) } })),
+        button(type[0].toUpperCase() + type.slice(1), `Change to a ${other} cell`, () => view.dispatch({ changes: { from: span().head, to: view.state.doc.lineAt(span().head).to, insert: marker(other) } })),
         button('↑', 'Move this cell up', () => move(-1)),
         button('↓', 'Move this cell down', () => move(1)),
         button('+ Code', 'Add a code cell below', () => add('code')),

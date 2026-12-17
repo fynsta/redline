@@ -62,7 +62,20 @@ test('a moved cell takes its outputs along, and a deleted one gets them back whe
   const swapped = fromText('# %% [code]\nb\n# %% [code]\na', nb)
   assert.deepEqual(swapped.cells.map((cell: any) => cell.id), ['c2', 'c1'])
 
-  const without = fromText('# %% [code]\nb', nb)
-  const back = fromText('# %% [code]\na\n# %% [code]\nb', without, [nb.cells[0]])
-  assert.deepEqual(back.cells, nb.cells)
+  const attic: any[] = []
+  const without = fromText('# %% [code]\nb', nb, attic)
+  assert.deepEqual(attic, [nb.cells[0]])
+  // an edit is no removal: the attic keeps the deleted cell and gains nothing
+  const edited = fromText('# %% [code]\nb2', without, attic)
+  assert.deepEqual(attic, [nb.cells[0]])
+  const back = fromText('# %% [code]\na\n# %% [code]\nb2', edited, attic)
+  assert.deepEqual(back.cells.map((cell: any) => [cell.id, cell.outputs[0].text]), [['c1', 'A'], ['c2', 'B']])
+  assert.deepEqual(attic, [])
+})
+
+test('a code line that reads like a marker stays in its cell: it is shown with a backslash, which a save takes off again', () => {
+  const nb = notebook([code('# %% [code]\nx = 1\n# %% [markdown]\\', { id: 'c1' })])
+  const text = toText(nb)
+  assert.equal(text, '# %% [code]\n# %% [code]\\\nx = 1\n# %% [markdown]\\\\')
+  assert.equal(fromText(text, nb).cells[0], nb.cells[0])
 })
