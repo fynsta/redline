@@ -41,10 +41,9 @@ export const plain = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''
 // the format allows a string or a list of lines
 const joined = (text: string | string[] | undefined) => [text ?? ''].flat().join('')
 
-// The look of rendered text and of HTML outputs: the app's own type, and a data frame as Jupyter shows one.
-const FRAME_STYLE = `
-:root{color-scheme:SCHEME;--line:light-dark(#e5e7eb,#1f2553);--panel:light-dark(#f7f7f8,#0a0e35)}
-body{display:flow-root;margin:0;font:14.5px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif;color:light-dark(#1f2328,#eef1fb);-webkit-font-smoothing:antialiased}
+/** How rendered Markdown looks, in a cell and in the preview of a .md file: headings, code, quotes, tables, and a data frame as Jupyter shows one. */
+export const PROSE = `
+:root{--line:light-dark(#e5e7eb,#1f2553);--panel:light-dark(#f7f7f8,#0a0e35)}
 h1,h2,h3,h4{margin:.9em 0 .4em;line-height:1.25;font-weight:650;letter-spacing:-.01em}
 h1{font-size:1.7em}h2{font-size:1.35em}h3{font-size:1.12em}h4{font-size:1em}
 p,ul,ol,pre,blockquote,table{margin:.55em 0}
@@ -62,6 +61,8 @@ thead tr:last-child th{border-bottom:1px solid var(--line)}
 tbody tr:nth-child(odd){background:var(--panel)}
 .dataframe{font:12.5px ui-monospace,"SF Mono",Menlo,monospace}.dataframe th,.dataframe td{text-align:right}
 .katex-display{overflow:auto hidden;padding:2px}`
+// a cell's frame: the app's own type, no margin of its own
+const FRAME_STYLE = `:root{color-scheme:SCHEME}body{display:flow-root;margin:0;font:14.5px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif;color:light-dark(#1f2328,#eef1fb);-webkit-font-smoothing:antialiased}${PROSE}`
 
 /**
  * HTML in a frame as tall as its content. Without allow-scripts nothing in it runs;

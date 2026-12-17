@@ -7,13 +7,17 @@
   --red: light-dark(#b42318, #ff8a80); --red-bg: light-dark(#fde7e4, #4a1512); --green: light-dark(#16794a, #6fd6a0); --green-bg: light-dark(#dff5e8, #0f3d28);
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--faint) transparent; }
+::selection { background: light-dark(#2563eb33, #5b7cff55); }
+input[type=checkbox] { accent-color: var(--accent); }
 /* wins over a class that sets display */
 [hidden] { display: none !important; }
 html, body, #app { height: 100%; margin: 0; }
 body { font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); -webkit-font-smoothing: antialiased; }
 h1, h2 { margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 h1 { font-size: 15px; }
+/* the name's red line */
+h1::before { content: ""; display: inline-block; width: 3px; height: 13px; margin-right: 7px; border-radius: 2px; background: var(--red); vertical-align: -2px; }
 h2 { font-size: 14px; margin-bottom: 8px; }
 button, select, input, textarea { font: inherit; color: inherit; }
 button { border: 1px solid var(--line); background: var(--bg); border-radius: 7px; padding: 4px 11px; cursor: pointer; transition: background .12s, border-color .12s; }
@@ -47,7 +51,13 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-top button { border-color: transparent; }
 .rl-top .rl-primary { border-color: var(--ink); margin: 0 4px; padding: 4px 16px; }
 .rl-top .rl-danger { border-color: light-dark(#f1b5ae, #7a2a24); }
-.rl-pane { padding: 6px 7px; }
+/* the three pane switches, joined into one control */
+.rl-pane { padding: 5px 8px; }
+.rl-top .rl-pane { border-color: var(--line); background: var(--panel); border-radius: 0; }
+.rl-top .rl-pane + .rl-pane { margin-left: -7px; }
+.rl-top .rl-pane:not(.rl-pane + .rl-pane) { border-radius: 7px 0 0 7px; }
+.rl-top .rl-pane:not(:has(+ .rl-pane)) { border-radius: 0 7px 7px 0; }
+.rl-top .rl-pane[aria-pressed="true"] { background: var(--bg); }
 .rl-pane svg { display: block; }
 .rl-iconbtn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; }
 .rl-iconbtn .rl-icon, .rl-iconbtn .rl-spin { display: block; margin: 0; }
@@ -67,15 +77,15 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 @media (prefers-reduced-motion: reduce) { .rl-spin { animation: none; } * { transition: none !important; } }
 
 .rl-tree { grid-area: tree; overflow: auto; border-right: 1px solid var(--line); padding: 8px 6px; background: var(--panel); }
-.rl-find { width: 100%; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px; background: var(--bg); }
-.rl-tree button { display: flex; align-items: center; width: 100%; text-align: left; border: 0; background: none; padding: 4px 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; }
+.rl-find { width: 100%; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; background: var(--bg); }
+.rl-tree button { display: flex; align-items: center; width: 100%; text-align: left; border: 0; background: none; padding: 5px 8px; border-radius: 6px; white-space: nowrap; overflow: hidden; }
 /* the room of a folder's arrow, so names line up */
 .rl-tree button::before { content: ""; flex: none; width: 14px; }
 .rl-tree .rl-folder::before { width: 5px; height: 5px; margin: 0 6px 0 3px; border: solid #9ca3af; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .12s; }
 .rl-tree .rl-folder[aria-expanded="true"]::before { transform: translateY(-1px) rotate(45deg); }
 .rl-tree .rl-name { overflow: hidden; text-overflow: ellipsis; margin-right: 6px; }
 .rl-tree button:hover { background: var(--hover); }
-.rl-tree button.on { background: light-dark(#e4e5e9, #232a66); font-weight: 600; }
+.rl-tree button.on { background: light-dark(#e6ecfb, #1a2466); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
 .rl-tree .rl-dir { color: #9ca3af; font-weight: 400; }
 .rl-menu { position: fixed; z-index: 30; min-width: 210px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #00000030; }
 .rl-menu button { display: flex; width: 100%; gap: 16px; justify-content: space-between; border: 0; background: none; padding: 5px 10px; border-radius: 5px; text-align: left; }
@@ -87,7 +97,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 
 .rl-editor { grid-area: editor; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .rl-filebar { display: flex; gap: 2px; align-items: center; padding: 4px 8px 4px 16px; border-bottom: 1px solid var(--line); color: var(--muted); min-height: 36px; font-size: 12px; white-space: nowrap; }
-.rl-path { overflow: hidden; text-overflow: ellipsis; }
+.rl-path { overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 550; }
 .rl-filebar button { border-color: transparent; font-size: 12px; }
 .rl-cm { flex: 1; min-height: 0; }
 .rl-cm .cm-editor { height: 100%; }
@@ -125,9 +135,11 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 
 .rl-threads { grid-area: threads; overflow: auto; border-left: 1px solid var(--line); padding: 12px; background: var(--panel); }
 .rl-threads > h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin: 0 2px 8px; }
-.rl-thread { background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: 0 1px 2px #0000000a; }
+.rl-thread { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; box-shadow: 0 1px 2px #0000000a; }
 .rl-filters { margin: 0 2px 14px; }
 .rl-hint { color: var(--muted); font-size: 12px; margin: 8px 2px; }
+/* nothing to list: a quiet placeholder where the cards would be */
+.rl-threads > .rl-hint { margin: 0; padding: 26px 16px; text-align: center; border: 1px dashed var(--faint); border-radius: 12px; }
 .rl-filters label { color: var(--muted); font-size: 12px; }
 .rl-thread { margin-bottom: 10px; cursor: pointer; transition: box-shadow .12s, border-color .12s; }
 .rl-thread:hover { border-color: light-dark(#cfd2d8, #343c80); }
@@ -140,12 +152,12 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-badges:empty, .rl-bulk:empty { display: none; }
 .rl-wait { font-size: 12px; font-weight: 600; color: var(--green); }
 .rl-bulk { margin: 0 0 10px; }
-.rl-anchorline { font-size: 12px; color: var(--muted); border-left: 3px solid var(--mark-on); padding-left: 8px; margin-bottom: 8px; }
+.rl-anchorline { font-size: 12px; color: var(--muted); border-left: 3px solid var(--mark-on); padding: 4px 8px; margin-bottom: 8px; background: light-dark(#fffbea, #2a2508); border-radius: 0 6px 6px 0; }
 .rl-anchorline q { quotes: none; font-style: italic; }
 .rl-file { font-weight: 600; margin-right: 6px; font-size: 12px; color: var(--muted); }
 /* relative: holds .rl-sr, which would otherwise escape the panel's scrolling and stretch the page */
 .rl-msg { position: relative; margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.rl-msg.rl-user { width: fit-content; max-width: 88%; margin-left: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px 12px 3px 12px; padding: 4px 10px; }
+.rl-msg.rl-user { width: fit-content; max-width: 88%; margin-left: auto; background: light-dark(#eef4ff, #13204d); border: 1px solid light-dark(#d5e3ff, #24347a); border-radius: 12px 12px 3px 12px; padding: 5px 11px; }
 .rl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .rl-steps, .rl-live { font-size: 12px; color: var(--muted); margin: 8px 0; overflow-wrap: anywhere; }
 .rl-steps summary { width: fit-content; cursor: pointer; }
@@ -175,7 +187,7 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-stale { color: var(--red); font-size: 12px; font-weight: 600; }
 .rl-done { font-size: 12px; color: var(--muted); }
 
-.rl-backdrop { position: fixed; inset: 0; background: light-dark(#1f232866, #000000a6); display: grid; place-items: center; z-index: 10; }
+.rl-backdrop { position: fixed; inset: 0; background: light-dark(#1f232866, #000000a6); display: grid; place-items: center; z-index: 10; backdrop-filter: blur(2px); }
 .rl-modal { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(560px, 92vw); max-height: 88vh; overflow: auto; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 20px 60px #00000040; }
 .rl-modal.rl-wide { width: min(1100px, 94vw); }
 .rl-modal h2 { font-size: 16px; }
