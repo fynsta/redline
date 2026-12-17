@@ -96,12 +96,14 @@ const marksField = StateField.define<DecorationSet>({
 const language = new Compartment()
 const cells = new Compartment()
 const scheme = new Compartment()
-// CodeMirror's colours, and ones for what it leaves plain: calls, built-in names, operators
+// CodeMirror's colours, and ones for what it leaves plain: calls, names, operators
 const COLOURS = [
   ...defaultHighlightStyle.specs,
   { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#005cc5' },
   { tag: tags.standard(tags.variableName), color: '#0e7490' },
   { tag: tags.operator, color: '#b45309' },
+  { tag: tags.variableName, color: '#1e3a8a' },
+  { tag: tags.propertyName, color: '#9a6700' },
   { tag: tags.number, color: '#116644' },
   { tag: tags.comment, color: '#6a737d', fontStyle: 'italic' },
 ]
