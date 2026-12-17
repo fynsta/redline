@@ -2,6 +2,7 @@
   "name": "redline",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "redline": "bin/redline.js"
