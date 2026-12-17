@@ -2,6 +2,7 @@
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, WidgetType, keymap, showTooltip, type DecorationSet, type Tooltip } from '@codemirror/view'
+import { tags } from '@lezer/highlight'
 import { HighlightStyle, StreamLanguage, type StreamParser, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { markdown } from '@codemirror/lang-markdown'
@@ -95,11 +96,21 @@ const marksField = StateField.define<DecorationSet>({
 const language = new Compartment()
 const cells = new Compartment()
 const scheme = new Compartment()
+// CodeMirror's colours, and ones for what it leaves plain: calls, built-in names, operators
+const COLOURS = [
+  ...defaultHighlightStyle.specs,
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#005cc5' },
+  { tag: tags.standard(tags.variableName), color: '#0e7490' },
+  { tag: tags.operator, color: '#b45309' },
+  { tag: tags.number, color: '#116644' },
+  { tag: tags.comment, color: '#6a737d', fontStyle: 'italic' },
+]
+const light = syntaxHighlighting(HighlightStyle.define(COLOURS))
 const dark = [
   // the editor's own dark looks (cursor, tooltips); the selection's colour is in style.css
   EditorView.theme({}, { dark: true }),
   // the syntax colours are made for a white page: on a dark one each is mixed with white
-  syntaxHighlighting(HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
+  syntaxHighlighting(HighlightStyle.define(COLOURS.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
 ]
 // by the language a notebook's kernel names, in lower case; one that is not here is highlighted as Python
 const MODES: Record<string, StreamParser<any>> = {
@@ -119,7 +130,11 @@ const notebook = (mode: StreamParser<any>) =>
         state.type = (cell as RegExpMatchArray)[1]
         return 'meta'
       }
-      if (state.type === 'code') return mode.token(stream, state.inner)
+      if (state.type === 'code') {
+        const style = mode.token(stream, state.inner)
+        // a name with a bracket after it is a call, which the modes do not tell from any other name
+        return (style === 'variable' || style === 'property') && stream.peek() === '(' ? `${style === 'variable' ? 'variableName' : 'propertyName'}.function` : style
+      }
       if (state.type === 'markdown') {
         if (stream.sol() && stream.match(/^#{1,6} .*/)) return 'heading'
         if (stream.match(/^(`+)[^`]+\1/) || stream.match(/^\$[^$]+\$/)) return 'monospace'
@@ -192,7 +207,7 @@ export function createEditor(
       searchBar,
       EditorView.lineWrapping,
       language.of([]),
-      scheme.of([]),
+      scheme.of(light),
       marksField,
       // after marksField, which it reads
       cells.of([]),
@@ -227,7 +242,7 @@ export function createEditor(
   return {
     text: () => view.state.doc.toString(),
     focus: () => view.focus(),
-    setDark: (on: boolean) => view.dispatch({ effects: scheme.reconfigure(on ? dark : []) }),
+    setDark: (on: boolean) => view.dispatch({ effects: scheme.reconfigure(on ? dark : light) }),
     cursorLine: () => view.state.doc.lineAt(view.state.selection.main.head).number,
     /** Opens another file. */
     open(file: string, text: string) {
