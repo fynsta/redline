@@ -86,7 +86,12 @@ async function worktreeDiff(run: (command: string[], env: NodeJS.ProcessEnv) => 
   const index = path.resolve(project.gitRoot!, (await git(['rev-parse', '--git-path', 'index'])).trim())
   const env = { GIT_INDEX_FILE: path.join(os.tmpdir(), `redline-index-${randomUUID()}`) }
   try {
-    if (fs.existsSync(index)) fs.copyFileSync(index, env.GIT_INDEX_FILE)
+    if (fs.existsSync(index)) {
+      fs.copyFileSync(index, env.GIT_INDEX_FILE)
+      // with the index's own time: git rereads a file changed in the second the index was written, and a newer copy would hide such an edit
+      const { atime, mtime } = fs.statSync(index)
+      fs.utimesSync(env.GIT_INDEX_FILE, atime, mtime)
+    }
     // a file git cannot read is left out; the others are still shown
     await git(['add', '--intent-to-add', '--ignore-errors', '.'], undefined, env).catch(() => {})
     // there is no HEAD before the first commit

@@ -45,6 +45,23 @@ test('changes: files never added to git are shown, and the index is left as it w
   assert.equal(run('status', '--porcelain'), ' M a.md\n?? new.md\n')
 })
 
+test('changes: an edit made in the same second as the last commit, to the same length, is still shown', async (t) => {
+  const { root, run } = repo(t)
+  // git tells such a file from an unchanged one only by the index file being no newer than it; a second that old makes the case certain
+  process.env.GIT_CONFIG_COUNT = '1'
+  process.env.GIT_CONFIG_KEY_0 = 'core.trustctime'
+  process.env.GIT_CONFIG_VALUE_0 = 'false'
+  t.after(() => { for (const name of ['COUNT', 'KEY_0', 'VALUE_0']) delete process.env[`GIT_CONFIG_${name}`] })
+  const then = new Date(Date.now() - 10_000)
+  const file = path.join(root, 'a.md')
+  fs.utimesSync(file, then, then)
+  run('add', 'a.md')
+  run('commit', '-q', '-m', 'second')
+  fs.writeFileSync(file, 'six\n')
+  for (const stale of [file, path.join(root, '.git', 'index')]) fs.utimesSync(stale, then, then)
+  assert.deepEqual(filesIn(await changes()), ['a.md', 'new.md'])
+})
+
 test('draftMessage: the AI is shown the ticked files, also those never added, and the index is left as it was', async (t) => {
   const { dir, run } = repo(t)
   // answers with the prompt it was given
