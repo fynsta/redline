@@ -18,7 +18,11 @@ const key = createHash('sha256').update(first.replaceAll(process.cwd(), '<root>'
 const file = path.join(dir, key + '.jsonl')
 
 if (fs.existsSync(file)) {
-  process.stdout.write(fs.readFileSync(file, 'utf8').replaceAll('<root>', process.cwd()))
+  // one event a second, so a recording shows the steps as a live run does
+  for (const line of fs.readFileSync(file, 'utf8').replaceAll('<root>', process.cwd()).split('\n').filter(Boolean)) {
+    process.stdout.write(line + '\n')
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+  }
   process.exit(0)
 }
 // The cache is public: keep only what Redline reads (tool calls and the result), with no local paths, ids or account data.

@@ -2,7 +2,7 @@
 
 A local editor for writing Markdown, LaTeX and Jupyter notebooks with Claude. Comment on a passage, get an answer and proposed edits as inline diffs, then accept, change or reject them.
 
-![A comment on a LaTeX paragraph, Claude's answer and its edit shown as a diff, next to the PDF](docs/images/thread.png)
+![Selecting a LaTeX paragraph, asking Claude to shorten it, and accepting its edit, shown as a diff next to the PDF](docs/images/thread.gif)
 
 **Notebooks.** Cells, outputs and math as in Jupyter. Claude edits code cells; only you run them.
 
