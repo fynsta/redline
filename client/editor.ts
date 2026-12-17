@@ -1,11 +1,17 @@
 // The CodeMirror editor: source text with thread anchors and proposed edits drawn into it.
 import { EditorView, basicSetup } from 'codemirror'
-import { Compartment, StateEffect, StateField, type Extension } from '@codemirror/state'
+import { Compartment, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { Decoration, WidgetType, keymap, showTooltip, type DecorationSet, type Tooltip } from '@codemirror/view'
-import { HighlightStyle, StreamLanguage, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { HighlightStyle, StreamLanguage, type StreamParser, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { markdown } from '@codemirror/lang-markdown'
 import { commonEnds } from '../server/text.ts'
+import { CELL, cellAt, isNotebook } from '../server/notebook.ts'
+import { cellView, closeCells, setCells } from './cells.ts'
+import type { Cell } from './notebook.ts'
+import { python } from '@codemirror/legacy-modes/mode/python'
+import { r } from '@codemirror/legacy-modes/mode/r'
+import { julia } from '@codemirror/legacy-modes/mode/julia'
 import { onEnter } from './api.ts'
 import { searchPanelOpen } from '@codemirror/search'
 import { searchBar } from './search.ts'
@@ -76,6 +82,7 @@ const marksField = StateField.define<DecorationSet>({
 })
 
 const language = new Compartment()
+const cells = new Compartment()
 const scheme = new Compartment()
 const dark = [
   // the editor's own dark looks (cursor, tooltips); the selection's colour is in style.css
@@ -83,11 +90,42 @@ const dark = [
   // the syntax colours are made for a white page: on a dark one each is mixed with white
   syntaxHighlighting(HighlightStyle.define(defaultHighlightStyle.specs.map((spec) => (spec.color ? { ...spec, color: `color-mix(in srgb, ${spec.color} 45%, white)` } : spec)))),
 ]
-const languageFor = (file: string): Extension => (/\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? StreamLanguage.define(stex) : [])
+// shortcut: code cells are highlighted as Python, R or Julia, another kernel's as Python; add its mode here
+const MODES: Record<string, StreamParser<unknown>> = { python, r, julia }
+// as CodeMirror copies a mode's state that has no copyState of its own
+const copy = (state: any) => Object.fromEntries(Object.entries(state).map(([name, value]) => [name, Array.isArray(value) ? value.slice() : value]))
+/** A notebook's text: code cells in the kernel's language, Markdown cells with their main marks. */
+const notebook = (mode: StreamParser<unknown>) =>
+  StreamLanguage.define<{ type: string; inner: unknown }>({
+    startState: (indent) => ({ type: 'markdown', inner: mode.startState!(indent) }),
+    copyState: (state) => ({ type: state.type, inner: mode.copyState ? mode.copyState(state.inner) : copy(state.inner) }),
+    token(stream, state) {
+      const cell = stream.sol() && stream.match(CELL)
+      if (cell) {
+        state.type = (cell as RegExpMatchArray)[1]
+        return 'meta'
+      }
+      if (state.type === 'code') return mode.token(stream, state.inner)
+      if (state.type === 'markdown') {
+        if (stream.sol() && stream.match(/^#{1,6} .*/)) return 'heading'
+        if (stream.match(/^(`+)[^`]+\1/) || stream.match(/^\$[^$]+\$/)) return 'monospace'
+        if (stream.match(/^\*\*[^*]+\*\*/)) return 'strong'
+        if (stream.match(/^([*_])[^*_]+\1/)) return 'emphasis'
+        if (stream.match(/^\[[^\]]*\]\([^)]*\)/)) return 'link'
+        stream.next()
+        stream.eatWhile(/[^`$*_[]/)
+        return null
+      }
+      stream.skipToEnd()
+      return null
+    },
+  })
+const notebooks = Object.fromEntries(Object.entries(MODES).map(([name, mode]) => [name, notebook(mode)]))
+const languageFor = (file: string): Extension => (isNotebook(file) ? notebooks.python : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? StreamLanguage.define(stex) : [])
 
 export function createEditor(
   parent: HTMLElement,
-  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean> },
+  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean },
 ) {
   let loading = false
   /** A box under the selection to comment on it; a click in it takes the keyboard, Esc gives it back. */
@@ -120,6 +158,15 @@ export function createEditor(
     },
     provide: (field) => showTooltip.from(field),
   })
+  const notebookCells = cellView({
+    run: (index) => on.run(index),
+    // a resolved thread's dot is no reason to show a Markdown cell's source
+    marked: (state, from, to) => {
+      let found = false
+      state.field(marksField).between(from, to, (_from, _to, mark) => { found ||= !(mark.spec.widget instanceof Dot) })
+      return found
+    },
+  })
   const view = new EditorView({
     parent,
     extensions: [
@@ -129,7 +176,23 @@ export function createEditor(
       language.of([]),
       scheme.of([]),
       marksField,
+      // after marksField, which it reads
+      cells.of([]),
       askField,
+      // as in Jupyter: run the cell and go on to the next
+      Prec.high(keymap.of([{
+        key: 'Shift-Enter',
+        run: (v) => {
+          const head = v.state.selection.main.head
+          if (!on.run(cellAt(v.state.sliceDoc(0, head)))) return false
+          for (let n = v.state.doc.lineAt(head).number + 1; n < v.state.doc.lines; n++) {
+            if (!CELL.test(v.state.doc.line(n).text)) continue
+            v.dispatch({ selection: { anchor: v.state.doc.line(n + 1).from }, scrollIntoView: true })
+            break
+          }
+          return true
+        },
+      }])),
       keymap.of([{ key: 'Mod-j', run: (v) => { on.toPdf(v.state.doc.lineAt(v.state.selection.main.head).number); return true } }]),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !loading) on.edit(update.state.doc.toString())
@@ -151,7 +214,7 @@ export function createEditor(
     /** Opens another file. */
     open(file: string, text: string) {
       loading = true
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, effects: language.reconfigure(languageFor(file)), scrollIntoView: true })
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, effects: [language.reconfigure(languageFor(file)), cells.reconfigure(isNotebook(file) ? notebookCells : []), setCells.of([]), closeCells.of(null)], scrollIntoView: true })
       loading = false
     },
     /** Takes the file's new content from disk, changing only what differs so the cursor stays. */
@@ -163,6 +226,8 @@ export function createEditor(
       view.dispatch({ changes: { from: prefix, to: current.length - suffix, insert: text.slice(prefix, text.length - suffix) } })
       loading = false
     },
+    /** What the open notebook's file holds for each cell, and the language of its code. */
+    setCells: (data: Cell[], code: string) => view.dispatch({ effects: [setCells.of(data), language.reconfigure(notebooks[code] ?? notebooks.python)] }),
     setMarks: (marks: Mark[]) => view.dispatch({ effects: setMarks.of(marks) }),
     /** Puts the cursor at `pos`, or selects up to `to`, and takes the keyboard. */
     reveal(pos: number, to = pos) {

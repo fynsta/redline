@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { project } from '../server/store.ts'
-import { changes, compare, draftMessage, fileChanges, log, pull } from '../server/git.ts'
+import { changes, compare, draftMessage, fileChanges, log, pull, show } from '../server/git.ts'
 import { parseWordDiff, reverseDiff } from '../server/text.ts'
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd, encoding: 'utf8' })
@@ -113,4 +113,26 @@ test('fileChanges: what one file changes against the last commit, also when neve
   assert.match(await fileChanges('new.md'), /^\+fresh$/m)
   assert.equal(await fileChanges('same.md'), '')
   await assert.rejects(fileChanges('../outside.md'), /Outside the project/)
+})
+
+test('a notebook shows in diffs and in history as the text the editor shows, not as JSON', async (t) => {
+  const { toText, parse } = await import('../server/notebook.ts')
+  const cell = (source: string) => ({ cell_type: 'code', execution_count: 1, metadata: {}, outputs: [{ output_type: 'stream', name: 'stdout', text: 'BIGOUTPUT' }], source })
+  const save = (cells: any[]) => fs.writeFileSync(path.join(project.root, 'n.ipynb'), JSON.stringify({ cells, metadata: {}, nbformat: 4, nbformat_minor: 4 }))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'redline-git-'))
+  t.after(() => fs.rmSync(dir, { recursive: true }))
+  project.root = project.gitRoot = fs.realpathSync(dir)
+  git(project.root, 'init', '-q')
+  save([cell('x = 1')])
+  git(project.root, 'add', '.')
+  git(project.root, 'commit', '-qm', 'one')
+  save([cell('x = 2')])
+
+  const diff = await fileChanges('n.ipynb')
+  assert.match(diff, /-x = 1\n\+x = 2/)
+  assert.doesNotMatch(diff, /BIGOUTPUT|cell_type/)
+  const sha = git(project.root, 'rev-parse', '--short', 'HEAD').trim()
+  assert.equal(await show(sha, 'n.ipynb'), '# %% [code]\nx = 1\n')
+  assert.match(await compare(sha, 'n.ipynb', 'n.ipynb'), /^-1\n\+2$/m)
+  assert.equal(toText(parse(fs.readFileSync(path.join(project.root, 'n.ipynb'), 'utf8'))), '# %% [code]\nx = 2')
 })

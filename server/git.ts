@@ -12,9 +12,15 @@ const DIFF_CHARS_FOR_MESSAGE = 40000
 const DIFF_CHARS_FOR_REVIEW = 40000
 const LOG_COMMITS = 1000
 
+// Diffs show a notebook as the text the editor shows, not as its JSON: git is told so for each command, and the project's own configuration stays as it is.
+// shortcut: this takes the place of the user's global attributes file in Redline's diffs, and breaks on an install path with a single quote in it
+// a file of Redline's own, not one written to a shared temporary folder, where another user could plant it
+const ATTRIBUTES = path.join(import.meta.dirname, 'notebook.gitattributes')
+const NOTEBOOK_DIFF = ['-c', `core.attributesFile=${ATTRIBUTES}`, '-c', `diff.redline-notebook.textconv='${process.execPath}' '${path.join(import.meta.dirname, 'nbtext.ts')}'`]
+
 export function git(args: string[], cwd = project.gitRoot!, env?: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) =>
-    execFile('git', args, { cwd, maxBuffer: 64 << 20, env: env && { ...process.env, ...env } }, (error, stdout, stderr) =>
+    execFile('git', [...NOTEBOOK_DIFF, ...args], { cwd, maxBuffer: 64 << 20, env: env && { ...process.env, ...env } }, (error, stdout, stderr) =>
       error ? reject(new Error((stderr || stdout || error.message).trim())) : resolve(stdout),
     ),
   )
@@ -108,7 +114,7 @@ const commitId = (sha: string) => {
 }
 
 /** The file at `repoPath`, its repository path in commit `sha` as `log` gives it. */
-export const show = (sha: string, repoPath: string) => git(['show', `${commitId(sha)}:${repoPath}`])
+export const show = (sha: string, repoPath: string) => git(['show', '--textconv', `${commitId(sha)}:${repoPath}`])
 
 /** What commit `sha` changed in the file at `repoPath` against its (first) parent, renames included, as a word diff. */
 export const commitDiff = (sha: string, repoPath: string) =>

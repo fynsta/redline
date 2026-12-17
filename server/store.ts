@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { locate } from './text.ts'
 import { load, type Step } from './claude.ts'
+import { isNotebook, parse, serialize, toText, fromText } from './notebook.ts'
 
 export type Edit = {
   id: string
@@ -49,7 +50,7 @@ export type Settings = {
 }
 type State = { settings: Settings; threads: Thread[]; sessions: Record<string, { id: string; turns: number; /** edits whose correction this session was told of */ told?: string[]; /** the system prompt it began under */ system?: string }>; nextId: number }
 
-export const EDITABLE = /\.(tex|md|markdown|bib|txt|sty|cls)$/i
+export const EDITABLE = /\.(tex|md|markdown|bib|txt|sty|cls|ipynb)$/i
 
 export const project = { root: '', gitRoot: null as string | null, superproject: null as string | null }
 export let state: State = {
@@ -100,8 +101,22 @@ export function abs(rel: string): string {
   if (full !== project.root && !full.startsWith(project.root + path.sep)) throw new Error(`Outside the project: ${rel}`)
   return full
 }
-export const readText = (rel: string) => fs.readFileSync(abs(rel), 'utf8')
-export const writeText = (rel: string, text: string) => fs.writeFileSync(abs(rel), text)
+/** A file's text as the editor and the AI's edits see it; of a notebook, its cells' sources (see notebook.ts). */
+export function readText(rel: string) {
+  const raw = fs.readFileSync(abs(rel), 'utf8')
+  return isNotebook(rel) ? toText(parse(raw)) : raw
+}
+/** Code cells with outputs that a save removed from a notebook, kept while Redline runs: an undone delete or a pasted cell gets them back. */
+const attic = new Map<string, any[]>()
+const ATTIC_CELLS = 50
+export function writeText(rel: string, text: string) {
+  if (!isNotebook(rel)) return fs.writeFileSync(abs(rel), text)
+  const before = parse(fs.readFileSync(abs(rel), 'utf8'))
+  const kept = attic.get(rel) ?? []
+  const after = fromText(text, before, kept)
+  attic.set(rel, [...kept, ...before.cells].filter((cell) => cell.outputs?.length && !after.cells.includes(cell)).slice(-ATTIC_CELLS))
+  fs.writeFileSync(abs(rel), serialize(after))
+}
 
 export function tree(dir = ''): string[] {
   const files: string[] = []

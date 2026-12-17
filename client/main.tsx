@@ -8,6 +8,7 @@ import { api, listDir, setFlush, type Act } from './api.ts'
 import { Modal, type ModalState } from './modals.tsx'
 import { ThreadCard } from './thread.tsx'
 import { Icon } from './icons.tsx'
+import { isNotebook } from '../server/notebook.ts'
 
 const SAVE_DELAY_MS = 300
 const MAC = /Mac/.test(navigator.platform)
@@ -254,6 +255,10 @@ function App() {
   const [filter, setFilter] = useState('')
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const root = useRef('')
+  /** Whether a cell of the open notebook is running or waiting to. */
+  const [running, setRunning] = useState(false)
+  /** Counts the changes on disk to the open file. */
+  const [diskVersion, setDiskVersion] = useState(0)
   const [storedLayout, setLayout] = useStored('rl-layout', LAYOUT)
   const layout = { ...LAYOUT, ...storedLayout }
   // shortcut: one list for every project served on this port, so a folder name two projects share closes in both; key it by project if that bites
@@ -330,6 +335,8 @@ function App() {
       const source = await api('POST', '/api/pdf-to-source', { page, x, y })
       if (source?.file) await openFile(source.file, (e) => e.revealLine(source.line))
     })
+  /** Runs code cells of the open notebook, all without `indexes`. */
+  const runCells = (indexes?: number[]) => act(() => api('POST', '/api/notebook/run', { file: current.current, cells: indexes }))
   /** Takes the open file's content from disk, unless there is unsaved typing. */
   const reload = async (path: string) => {
     // shortcut: unsaved typing wins over a change on disk in the same 0.7 s; merge them if that ever bites
@@ -358,6 +365,11 @@ function App() {
       },
       toPdf: (line) => showInPdf(line),
       comment: async (text, on) => !!(await startThread({ quote: on.text, pos: on.from, text })),
+      run: (index) => {
+        if (!isNotebook(current.current)) return false
+        runCells([index])
+        return true
+      },
     })
 
     const onKey = (event: KeyboardEvent) => {
@@ -397,6 +409,7 @@ function App() {
         gitTimer = window.setTimeout(refreshGit, 500)
         api('GET', '/api/tree').then(setFiles)
         reload(path)
+        if (path === current.current) setDiskVersion((v) => v + 1)
       })
     }
     connect()
@@ -433,6 +446,17 @@ function App() {
   useEffect(() => {
     editor.current?.setMarks(marksFor(threads, file, doc, active))
   }, [server, file, doc, active])
+
+  const notebook = isNotebook(file)
+  useEffect(() => {
+    setRunning(false)
+    if (!notebook) return
+    api('GET', `/api/notebook?path=${encodeURIComponent(file)}`).then(({ cells, language }) => {
+      if (file !== current.current) return
+      editor.current!.setCells(cells, language)
+      setRunning(cells.some((cell: any) => cell.busy))
+    }, () => {})
+  }, [file, diskVersion])
 
   const buildVersion = server.build.version
   const shownChapter = useRef<string | null | undefined>(undefined)
@@ -474,7 +498,7 @@ function App() {
   const refreshTree = () => api('GET', '/api/tree').then((tree: string[]) => (setFiles(tree), tree))
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say(`Copied ${text}`), () => say('Could not copy', true))
   const newFile = (dir: string) => {
-    const path = prompt('New file (.tex, .md, .bib, .txt …)', dir)?.trim()
+    const path = prompt('New file (.tex, .md, .ipynb, .bib, .txt …)', dir)?.trim()
     if (!path || path === dir) return
     act(async () => {
       await api('POST', '/api/new-file', { path })
@@ -652,6 +676,13 @@ function App() {
         <div class="rl-filebar">
           <span class="rl-path">{file}</span>
           <span class="rl-grow" />
+          {notebook && (
+            <>
+              <button title="Run every code cell from the top; a cell that fails stops the ones after it" onClick={() => runCells()}>Run all</button>
+              <button title="Interrupt the running cell" disabled={!running} onClick={() => act(() => api('POST', '/api/notebook/stop', { file }))}>Interrupt</button>
+              <button title="End the kernel and forget its variables; the next run starts a fresh one" onClick={() => act(() => api('POST', '/api/notebook/stop', { file, restart: true }))}>Restart kernel</button>
+            </>
+          )}
           {showPdf && server.build.canChapter && (
             <button
               onClick={() => act(() => api('PUT', '/api/settings', { chapterOnly: !server.settings.chapterOnly }))}

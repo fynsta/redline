@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { enqueue, runClaude, READ_TOOLS, type Run, type Step } from './claude.ts'
 import { locate, replaceAt, between } from './text.ts'
+import { isNotebook } from './notebook.ts'
 import { buildDir, pdfPath, sourceToPdf, tryBuild } from './latex.ts'
 import { state, project, build, changed, readText, tree, writeText, abs, anchorHint, type Thread, type Edit } from './store.ts'
 
@@ -34,6 +35,8 @@ Before your first answer, read the project's own writing rules (AGENTS.md, CLAUD
 
 /** Names this system prompt: a session begun under another one would keep that, so it is not resumed. */
 const SYSTEM_ID = createHash('sha1').update(SYSTEM).digest('hex').slice(0, 12)
+
+const NOTEBOOK_NOTE = `This file is a Jupyter notebook. The user reads and edits it as one text, in which each cell begins with a line "# %% [markdown]", "# %% [code]" or "# %% [raw]", followed by the cell's source. Your edits and quotes are matched against that text, not against the file's JSON: copy "old" and "quote" from a cell's source exactly as it reads. Keep an edit inside one cell; only to add, remove, split or join cells, include the marker lines in "old" and "new". Outputs are not part of the text and you cannot run cells: when a change needs a cell run again, say so in your reply.`
 
 // the project's rules may ask for a marker around AI-written text; a suggestion the user accepts by hand needs none.
 // Said in each turn's message, as is all that can change: a resumed session keeps the system prompt it started with.
@@ -350,7 +353,7 @@ function startTurn(thread: Thread, prompt: string) {
       const repo = project.superproject ?? (project.gitRoot !== project.root ? project.gitRoot : null)
       const built = await buildAccess(thread)
       const fresh = corrections(session.told)
-      const notes = [fresh.note, built.note, MODE_NOTE[state.settings.mode]].map((note) => note.trim()).filter(Boolean)
+      const notes = [fresh.note, built.note, isNotebook(thread.file) ? NOTEBOOK_NOTE : '', MODE_NOTE[state.settings.mode]].map((note) => note.trim()).filter(Boolean)
       const ask = async (prompt: string) => {
         const run = runClaude({
           cwd: project.root,

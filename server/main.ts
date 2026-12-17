@@ -7,6 +7,8 @@ import { state, openProject, changed, onChange, publicState, readText, writeText
 import * as threads from './threads.ts'
 import * as latex from './latex.ts'
 import * as git from './git.ts'
+import * as kernel from './kernel.ts'
+import { isNotebook, parse, serialize } from './notebook.ts'
 
 const DIST = path.join(import.meta.dirname, '..', 'dist')
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.map': 'application/json' }
@@ -25,7 +27,7 @@ const routes: Record<string, Handler> = {
     if (!EDITABLE.test(file)) throw new Error('Not an editable file type')
     if (fs.existsSync(abs(file))) throw new Error(`${file} already exists`)
     fs.mkdirSync(path.dirname(abs(file)), { recursive: true })
-    fs.writeFileSync(abs(file), '', { flag: 'wx' })
+    fs.writeFileSync(abs(file), isNotebook(file) ? serialize(parse('')) : '', { flag: 'wx' })
   },
   'POST /api/rename': ({ from, to }) => {
     if (!EDITABLE.test(to)) throw new Error('Not an editable file type')
@@ -72,6 +74,11 @@ const routes: Record<string, Handler> = {
   'POST /api/build': () => latex.scheduleBuild(),
   'POST /api/pdf-to-source': ({ page, x, y }) => latex.pdfToSource(page, x, y),
   'POST /api/source-to-pdf': ({ file, line }) => latex.sourceToPdf(file, line),
+
+  'GET /api/notebook': (_, q) => kernel.shown(q.get('path')!),
+  // `cells`: indexes of the cells to run, all code cells without it
+  'POST /api/notebook/run': ({ file, cells }) => kernel.run(file, cells),
+  'POST /api/notebook/stop': ({ file, restart }) => kernel.stop(file, !!restart),
 
   'GET /api/git/status': () => git.status(),
   // `prefix`: what turns a path of the diff into a project path
@@ -158,11 +165,11 @@ export async function start(folder: string, port: number, open: boolean) {
   await git.detect(root)
   onChange(() => send('state', publicState()))
 
-  const SOURCES = /\.(tex|bib|sty|cls|md|markdown|txt|pdf|png|jpe?g|eps)$/i
+  const SOURCES = /\.(tex|bib|sty|cls|md|markdown|txt|ipynb|pdf|png|jpe?g|eps)$/i
   fs.watch(root, { recursive: true }, (_, name) => {
     if (!name || name.split(path.sep).some((part) => part.startsWith('.')) || !SOURCES.test(name)) return
     if (EDITABLE.test(name)) send('file', { path: name })
-    if (!/\.(md|markdown|txt)$/i.test(name)) latex.scheduleBuild()
+    if (!/\.(md|markdown|txt|ipynb)$/i.test(name)) latex.scheduleBuild()
   })
   latex.scheduleBuild()
 
