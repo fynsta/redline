@@ -1,6 +1,6 @@
+import { render as rendered } from './notebook.ts'
 import { render } from 'preact'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { marked } from 'marked'
 import { createEditor, type Mark } from './editor.ts'
 import { createPdfPane } from './pdf.ts'
 import { locate, commonEnds, diffWords } from '../server/text.ts'
@@ -700,8 +700,8 @@ function App() {
       <section class="rl-preview" hidden={!previewShown}>
         <div class="rl-pdf" ref={pdfHost} hidden={!showPdf} />
         {isMarkdown && (
-          // sandboxed: scripts in a previewed file do not run; as a document of its own it has to be told the scheme
-          <iframe sandbox="" srcdoc={`<style>:root{color-scheme:${scheme}}body{font:16px/1.6 Georgia,serif;max-width:42em;margin:2em auto;padding:0 1.5em;color:light-dark(#000323,#eef1fb);background:light-dark(#fff,#000323)}code,pre{font:13px ui-monospace,monospace;background:light-dark(#f2f5f9,#0a0e35)}pre{padding:1em;overflow:auto}img{max-width:100%}</style>${marked.parse(doc)}`} />
+          // sandboxed: scripts in a previewed file do not run (allow-same-origin only lets it load the math's stylesheet and fonts); as a document of its own it has to be told the scheme
+          <iframe sandbox="allow-same-origin" srcdoc={`<style>:root{color-scheme:${scheme}}body{font:16px/1.6 Georgia,serif;max-width:42em;margin:2em auto;padding:0 1.5em;color:light-dark(#000323,#eef1fb);background:light-dark(#fff,#000323)}code,pre{font:13px ui-monospace,monospace;background:light-dark(#f2f5f9,#0a0e35)}pre{padding:1em;overflow:auto}img{max-width:100%}.katex-display{overflow:auto hidden;padding:2px}</style><link rel="stylesheet" href="/katex.min.css">${rendered(doc)}`} />
         )}
         {showPdf && !server.build.hasPdf && <p class="rl-empty">{server.build.status === 'failed' ? 'The PDF did not build. Open the errors in the top bar.' : 'Building the PDF…'}</p>}
       </section>

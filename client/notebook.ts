@@ -4,8 +4,8 @@ import katex from 'katex'
 
 const tex = (text: string, displayMode: boolean) => katex.renderToString(text, { displayMode, throwOnError: false })
 // LaTeX as Jupyter reads it in Markdown: $…$ in a line, $$…$$ and \begin{…}…\end{…} set apart.
-// An opening $ is followed by no space and a closing one by no digit, so "$5 and $6" stays a price.
-const INLINE = /^\$\$([\s\S]+?)\$\$|^\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\d)/
+// An opening $ is followed by no space and a closing one by no letter or digit, so "$5 and $6" stays a price.
+const INLINE = /^\$\$([\s\S]+?)\$\$|^\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?!\w)/
 const BLOCK = /^\$\$([\s\S]+?)\$\$(?:\n|$)|^(\\begin\{([a-z]+\*?)\}[\s\S]+?\\end\{\3\})(?:\n|$)/
 const markdown = new Marked({
   extensions: [

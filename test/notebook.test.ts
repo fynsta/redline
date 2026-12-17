@@ -101,6 +101,7 @@ test('a text cell renders Markdown with its LaTeX math, and leaves prices and co
   assert.doesNotMatch(render('$a_1 + b_2$'), /<em>/)
   assert.doesNotMatch(render('It costs $5 and then $6.'), /katex/)
   assert.doesNotMatch(render('Run `echo $HOME $PATH` now'), /katex/)
+  assert.doesNotMatch(render('a price of $5, and `$HOME`'), /katex/)
   // a formula KaTeX cannot read is shown as it stands, marked as an error
   assert.match(render('$\\notacommand{x}$'), /notacommand/)
 })
