@@ -223,17 +223,26 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-cm .cm-searchMatch { background: light-dark(#ffe1c2, #5c3510); outline: 0; }
 .rl-cm .cm-searchMatch-selected { background: light-dark(#ffb066, #9a5a16); }
 /* a notebook's cells (cells.ts) */
-.rl-cellhead { display: flex; align-items: center; gap: 6px; margin-top: 12px; padding: 2px 18px 2px 8px; min-height: 26px; flex-wrap: wrap; font: 11.5px/1.5 system-ui, sans-serif; color: var(--muted); border-top: 1px solid var(--line); }
-.rl-cellhead button { border-color: transparent; padding: 1px 6px; font-size: 11.5px; color: var(--muted); }
-.rl-cellhead > * { flex: none; white-space: pre; }
-/* hidden, not just clear: in a narrow pane its buttons would squeeze the run button and the count */
-.rl-cellacts { margin-left: auto; display: none; }
-.rl-cellhead:hover .rl-cellacts { display: block; }
+/* no vertical margin on anything the editor places between lines: it measures a block without its margins, and every click below would land too low */
+/* the header is the gap above a cell: its toolbar sits in it, its run button and count hang down into the gutter beside the cell's first line */
+.rl-cellhead { position: relative; height: 26px; font: 11.5px/1.5 system-ui, sans-serif; color: var(--muted); }
+.rl-cellhead button { border-color: transparent; background: none; padding: 1px 6px; font-size: 11.5px; color: var(--muted); }
+.rl-cellhead button:hover { background: var(--hover); color: var(--ink); }
+.rl-cellhead .rl-run { position: absolute; left: 8px; top: 33px; }
+.rl-cellhead button.rl-run { top: 31px; left: 4px; width: 22px; height: 22px; padding: 0 0 0 2px; border-radius: 50%; font-size: 10px; color: var(--ink); }
+.rl-count { position: absolute; left: 28px; top: 33px; width: 30px; font: 11px/18px var(--mono); white-space: pre; text-align: right; }
+.rl-cellacts { position: absolute; right: 18px; top: 1px; display: none; padding: 1px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
+.rl-cellhead:hover .rl-cellacts, .rl-cellhead.rl-on .rl-cellacts { display: block; }
+/* a cell's lines: a card for code, a ruled column for the source of text; the cursor's cell carries the accent */
+.rl-cm .cm-line.rl-code, .rl-cm .cm-line.rl-text { margin: 0 18px 0 64px; padding: 0 12px; border-left: 2px solid transparent; }
 .rl-cm .cm-line.rl-code { background: var(--panel); }
-.rl-cm .cm-line.rl-text { font: 14px/1.7 system-ui, sans-serif; }
-.rl-outs { padding: 6px 18px 2px 8px; }
+.rl-cm .cm-line.rl-text { font: 14px/1.7 system-ui, sans-serif; background: none; border-left-color: var(--line); }
+.rl-cm .cm-line.rl-first { padding-top: 5px; border-top-left-radius: 6px; border-top-right-radius: 8px; }
+.rl-cm .cm-line.rl-last { padding-bottom: 5px; border-bottom-left-radius: 6px; border-bottom-right-radius: 8px; }
+.rl-cm .cm-line.rl-on { border-left-color: var(--accent); }
+.rl-outs { padding: 8px 18px 0 78px; }
 .rl-out { display: block; margin: 0 0 4px; font: 12.5px/1.5 var(--mono); white-space: pre-wrap; max-width: 100%; max-height: 32em; overflow: auto; }
-.rl-out.rl-err { background: var(--red-bg); padding: 6px 8px; border-radius: 6px; }
+.rl-out.rl-err { background: var(--red-bg); padding: 8px 10px; border-radius: 6px; }
 .rl-outs iframe, .rl-md iframe { display: block; width: 100%; height: 0; border: 0; }
-.rl-md { padding: 0 18px 0 8px; cursor: text; }
+.rl-md { padding: 0 18px 0 78px; cursor: text; }
 .rl-md iframe { pointer-events: none; }

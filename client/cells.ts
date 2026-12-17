@@ -42,19 +42,24 @@ export function cellView(options: Options): Extension {
     index: number
     type: string
     count: string
-    constructor(index: number, type: string, count: string) {
+    /** whether the cursor is in the cell */
+    on: boolean
+    constructor(index: number, type: string, count: string, on: boolean) {
       super()
       this.index = index
       this.type = type
       this.count = count
+      this.on = on
     }
-    eq(other: Header) { return other.index === this.index && other.type === this.type && other.count === this.count }
+    eq(other: Header) { return other.index === this.index && other.type === this.type && other.count === this.count && other.on === this.on }
     toDOM(view: EditorView) {
       const { index, type } = this
       const span = () => spans(view.state.doc)[index]
-      const el = Object.assign(document.createElement('div'), { className: 'rl-cellhead' })
+      const el = Object.assign(document.createElement('div'), { className: `rl-cellhead ${this.on ? 'rl-on' : ''}` })
       if (type === 'code') {
-        el.append(button('▶', 'Run this cell (Shift+Enter)', () => options.run(index)), Object.assign(document.createElement('span'), { textContent: this.count }))
+        const run = this.count === '[*]' ? Object.assign(document.createElement('i'), { className: 'rl-spin', title: 'Running' }) : button('▶', 'Run this cell (Shift+Enter)', () => options.run(index))
+        run.classList.add('rl-run')
+        el.append(run, Object.assign(document.createElement('span'), { className: 'rl-count', textContent: this.count }))
       }
       const other = type === 'code' ? 'markdown' : 'code'
       const acts = Object.assign(document.createElement('span'), { className: 'rl-cellacts' })
@@ -126,7 +131,7 @@ export function cellView(options: Options): Extension {
     }
   }
 
-  type Value = { cells: Cell[]; keys: string[]; /** index of the Markdown cell shown as source, -1 for none */ editing: number; deco: DecorationSet; heads: DecorationSet }
+  type Value = { cells: Cell[]; keys: string[]; /** index of the cell the cursor is in, which a Markdown cell shows as source; -1 for none */ editing: number; deco: DecorationSet; heads: DecorationSet }
   function draw(state: EditorState, value: Omit<Value, 'deco' | 'heads'>): Value {
     const deco: Range<Decoration>[] = []
     const heads: Range<Decoration>[] = []
@@ -136,12 +141,18 @@ export function cellView(options: Options): Extension {
     found.forEach((span, index) => {
       const cell = value.cells[pairs[index]]
       const count = `[${cell?.busy ? '*' : (cell?.count ?? ' ')}]`
-      heads.push(Decoration.replace({ widget: new Header(index, span.type, count), block: true }).range(span.head, state.doc.lineAt(span.head).to))
+      const on = index === value.editing
+      heads.push(Decoration.replace({ widget: new Header(index, span.type, count, on), block: true }).range(span.head, state.doc.lineAt(span.head).to))
       const source = state.sliceDoc(span.from, span.to)
       if (span.type === 'markdown' && index !== value.editing && source.trim() && !options.marked(state, span.from, span.to)) {
         deco.push(Decoration.replace({ widget: new Rendered(source), block: true }).range(span.from, span.to))
       } else {
-        for (let pos = span.from; pos <= span.to; pos = state.doc.lineAt(pos).to + 1) deco.push(Decoration.line({ class: span.type === 'code' ? 'rl-code' : 'rl-text' }).range(state.doc.lineAt(pos).from))
+        for (let pos = span.from; pos <= span.to; ) {
+          const line = state.doc.lineAt(pos)
+          const cls = [span.type === 'code' ? 'rl-code' : 'rl-text', pos === span.from && 'rl-first', line.to >= span.to && 'rl-last', on && 'rl-on']
+          deco.push(Decoration.line({ class: cls.filter(Boolean).join(' ') }).range(line.from))
+          pos = line.to + 1
+        }
       }
       if (span.type === 'code' && cell?.outputs.length) deco.push(Decoration.widget({ widget: new Outputs(value.keys[pairs[index]], cell.outputs), block: true, side: 1 }).range(span.to))
     })
