@@ -206,8 +206,11 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-modal:has(.rl-message) { width: fit-content; max-width: 92vw; }
 .rl-history { display: grid; grid-template-columns: 300px 1fr; gap: 12px; min-height: 0; }
 .rl-history ul, .rl-errors { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; }
-.rl-history li, .rl-errors li { padding: 7px 8px; border-radius: 7px; cursor: pointer; }
-.rl-history li:hover, .rl-history li.on, .rl-errors li:hover { background: var(--hover); }
+.rl-history li { padding: 7px 8px; border-radius: 7px; cursor: pointer; }
+.rl-history li:hover, .rl-history li.on { background: var(--hover); }
+.rl-errors li { padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--red); background: var(--red-bg); border-radius: 7px; margin-bottom: 6px; }
+.rl-errors .rl-link { font-weight: 600; color: var(--red); }
+.rl-errors code { display: block; margin-top: 4px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word; user-select: text; }
 .rl-history li span { display: block; font-size: 11px; color: var(--muted); }
 .rl-modal pre { font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow: auto; max-height: 60vh; margin: 0; background: var(--panel); padding: 10px; border-radius: 8px; }
 .rl-difftext .hunk { color: var(--accent); font-weight: 600; }

@@ -636,7 +636,7 @@ function App() {
         )}
         {showPdf && server.build.status !== 'idle' && (
           <button class={`rl-chip rl-build-${server.build.status}`} onClick={() => server.build.errors.length && setModal({ kind: 'errors' })}>
-            {server.build.status === 'building' ? 'Building PDF…' : server.build.status === 'ok' ? 'PDF up to date' : `PDF failed · ${server.build.errors.length} errors`}
+            {server.build.status === 'building' ? 'Building PDF…' : server.build.status === 'ok' ? 'PDF up to date' : `PDF failed · ${server.build.errors.length} error${server.build.errors.length === 1 ? '' : 's'}`}
           </button>
         )}
         {showPdf && <button class="rl-iconbtn" disabled={!server.build.hasPdf} aria-label="Download PDF" title="Download the whole PDF (builds it first when the preview shows one chapter)" onClick={() => Object.assign(document.createElement('a'), { href: '/api/pdf?whole', download: `${server.project.name}.pdf` }).click()}><Icon name="download" /></button>}
@@ -749,6 +749,13 @@ function App() {
           say={say}
           refreshGit={refreshGit}
           open={(path, line) => act(() => openFile(path, (e) => line && e.revealLine(line)))}
+          ask={async (path, line, text) => {
+            if (!(await act(async () => { await openFile(path, (e) => line && e.revealLine(line)); return true }))) return
+            const lines = editor.current!.text().split('\n')
+            const pos = lines.slice(0, Math.max(line - 1, 0)).reduce((n, l) => n + l.length + 1, 0)
+            // the thread sits on the error's line; with no line, on the whole file
+            startThread({ quote: (line && lines[line - 1]?.trim()) ? lines[line - 1] : null, pos, text })
+          }}
         />
       )}
       {menu && <Menu {...menu} close={() => setMenu(null)} />}

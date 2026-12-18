@@ -30,6 +30,8 @@ type Props = {
   say: (text: string, error?: boolean) => void
   refreshGit: () => void
   open: (path: string, line?: number) => void
+  /** Opens the file at the line and starts a thread there asking the AI for `text`. */
+  ask: (path: string, line: number, text: string) => void
 }
 
 function Review({ state, close, act }: Props & { state: { kind: 'review'; file: string } }) {
@@ -259,12 +261,30 @@ function Settings({ server, close, act, scheme, setScheme }: Props) {
   )
 }
 
-function Errors({ server, close, open }: Props) {
+function Errors({ server, close, open, ask, act, say }: Props) {
+  const errors: any[] = server.build.errors
+  const where = (e: any) => `${e.file}${e.line ? `:${e.line}` : ''}`
+  const all = errors.map((e) => `${where(e)}: ${e.message}`).join('\n')
+  const copy = () => act(() => navigator.clipboard.writeText(all)).then(() => say('Copied the errors'))
+  const fix = () => { ask(errors[0].file, errors[0].line, `The PDF does not build. Find the cause and fix it:\n${all}`); close() }
   return (
     <>
       <h2>The PDF did not build</h2>
-      <ul class="rl-errors">{server.build.errors.map((e: any) => <li onClick={() => { open(e.file, e.line); close() }}><b>{e.file}{e.line ? `:${e.line}` : ''}</b> {e.message}</li>)}</ul>
-      <div class="rl-row"><span class="rl-grow" /><button onClick={close}>Close</button></div>
+      <p class="rl-hint">{errors.length === 1 ? 'LaTeX stopped at this error.' : `LaTeX reported ${errors.length} errors; the first is usually the cause.`}{errors[0].line ? ' The line is where LaTeX noticed it; the mistake can sit a little earlier.' : ''}</p>
+      <ul class="rl-errors">
+        {errors.map((e) => (
+          <li>
+            <button class="rl-link" title="Open in the editor" onClick={() => { open(e.file, e.line); close() }}>{where(e)}</button>
+            <code>{e.message}</code>
+          </li>
+        ))}
+      </ul>
+      <div class="rl-row">
+        <button onClick={copy}>Copy errors</button>
+        <button onClick={() => act(() => api('POST', '/api/build')).then(close)}>Build again</button>
+        <span class="rl-grow" /><button onClick={close}>Close</button>
+        <button class="rl-primary" autofocus onClick={fix} title="Start a thread at the first error, asking the AI to fix it">Ask AI to fix</button>
+      </div>
     </>
   )
 }
