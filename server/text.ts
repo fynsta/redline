@@ -209,3 +209,15 @@ export function fitDiff(diff: string, limit: number): string {
 
 /** The arguments of the \include commands in LaTeX source, as written; commented-out lines are left out. */
 export const includeArgs = (tex: string) => [...tex.matchAll(/^[^%\n]*?\\include\{([^}]+)\}/gm)].map((m) => m[1].trim())
+
+/** What LaTeX completion offers from the project: \label names, .bib keys, and the commands and environments it defines. */
+export function texNames(texs: string[], bibs: string[]) {
+  const uncommented = texs.map((tex) => tex.replace(/(^|[^\\])%.*$/gm, '$1')).join('\n')
+  const all = (re: RegExp, text: string) => [...new Set([...text.matchAll(re)].map((m) => m[1].trim()))]
+  return {
+    labels: all(/\\label\{([^}]+)\}/g, uncommented),
+    keys: all(/@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)\s*,/gi, bibs.join('\n')),
+    commands: all(/\\(?:(?:(?:re)?new|provide)command\*?|DeclareMathOperator\*?|def)\s*\{?\\([A-Za-z]+)/g, uncommented),
+    envs: all(/\\(?:newenvironment|newtheorem)\*?\{([^}]+)\}/g, uncommented),
+  }
+}

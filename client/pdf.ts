@@ -1,4 +1,4 @@
-// The PDF pane: pages drawn when scrolled into view, clicks reported in PDF points for SyncTeX.
+// The PDF pane: pages drawn when scrolled into view, clicks reported in PDF points for SyncTeX, links followed.
 import * as pdfjs from 'pdfjs-dist'
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
@@ -9,6 +9,8 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
   let pdf: pdfjs.PDFDocumentProxy | undefined
   /** the pane width the pages were last fitted to */
   let width = 0
+  /** where each followed internal link was clicked, in PDF points from the top of the document, for going back */
+  const back: number[] = []
 
   /** Fits the pages to the pane's width. A hidden pane has none: it is fitted when it shows. */
   async function layout() {
@@ -34,6 +36,7 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
             canvas.height = viewport.height
             holder.append(canvas)
             page.render({ canvas, viewport })
+            addLinks(holder, page)
           })
         }
       },
@@ -58,6 +61,62 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
     container.scrollTop = scrollTop * scale
   }
 
+  /** Puts the page's link annotations over it: web links open in a tab, links into the document scroll there. */
+  async function addLinks(holder: HTMLElement, page: pdfjs.PDFPageProxy) {
+    const viewport = page.getViewport({ scale })
+    for (const note of await page.getAnnotations()) {
+      if (note.subtype !== 'Link' || (!note.url && !note.dest)) continue
+      const [x1, y1, x2, y2] = note.rect
+      const [left, top, right, bottom] = pdfjs.Util.normalizeRect([...viewport.convertToViewportPoint(x1, y1), ...viewport.convertToViewportPoint(x2, y2)])
+      const link = document.createElement('a')
+      link.className = 'rl-link'
+      Object.assign(link.style, { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px` })
+      if (note.url) {
+        link.href = link.title = note.url
+        link.target = '_blank'
+        link.rel = 'noopener noreferrer'
+      } else {
+        link.href = '#'
+        link.onclick = (event) => {
+          event.preventDefault()
+          follow(note.dest)
+        }
+      }
+      // a double click on a link still goes to the source
+      link.ondblclick = (event) => event.preventDefault()
+      holder.append(link)
+    }
+  }
+
+  /** Scrolls to a named or explicit PDF destination and flashes it. */
+  async function follow(dest: string | any[]) {
+    if (!pdf) return
+    const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : dest
+    if (!explicit) return
+    const [ref, { name: fit }, ...args] = explicit
+    const index = typeof ref === 'number' ? ref : await pdf.getPageIndex(ref)
+    const page = await pdf.getPage(index + 1)
+    // the destination's top edge, null when it keeps the current one: XYZ left top zoom, FitH/FitBH top, FitR left bottom right top
+    const top = fit === 'XYZ' ? args[1] : fit === 'FitH' || fit === 'FitBH' ? args[0] : fit === 'FitR' ? args[3] : null
+    const y = top == null ? 0 : page.getViewport({ scale: 1 }).convertToViewportPoint(0, top)[1]
+    back.push(container.scrollTop / scale)
+    pane.goto(index + 1, Math.max(y, 0))
+  }
+
+  // the mouse's back button, or Alt+Left in the pane, returns from a followed link
+  const goBack = () => {
+    const top = back.pop()
+    if (top !== undefined) container.scrollTop = top * scale
+  }
+  container.addEventListener('mouseup', (event) => event.button === 3 && goBack())
+  container.addEventListener('keydown', (event) => {
+    if (event.altKey && event.key === 'ArrowLeft') {
+      event.preventDefault()
+      goBack()
+    }
+  })
+  container.tabIndex = -1
+
   // refit once a drag of the sash or of the window has settled
   let settle: number
   new ResizeObserver(() => {
@@ -66,7 +125,7 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
     settle = window.setTimeout(layout, 150)
   }).observe(container)
 
-  return {
+  const pane = {
     async load(url: string) {
       pdf = await pdfjs.getDocument({ url }).promise
       await layout()
@@ -92,4 +151,5 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
       return { page: Number(holder.dataset.page), x: holder.offsetWidth / 2 / scale, y: y / scale }
     },
   }
+  return pane
 }

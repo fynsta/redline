@@ -129,6 +129,9 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 /* paper: white in a dark scheme too */
 .rl-page { position: relative; margin: 0 auto 14px; background: #fff; box-shadow: 0 1px 3px #0000001f, 0 4px 14px #0000000d; }
 .rl-page canvas { width: 100%; height: 100%; display: block; }
+.rl-link { position: absolute; border-radius: 2px; }
+.rl-link:hover { background: #4d8dff22; }
+.rl-pdf:focus { outline: none; }
 .rl-flash { position: absolute; left: 0; right: 0; height: 20px; background: #ffd84d88; pointer-events: none; }
 .rl-preview iframe { width: 100%; height: 100%; border: 0; }
 .rl-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--muted); }

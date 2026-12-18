@@ -443,6 +443,7 @@ function App() {
   useEffect(() => setClosed((dirs) => dirs.filter((dir) => !file.startsWith(dir))), [file])
 
   const doc = useMemo(() => editor.current?.text() ?? '', [docVersion, file])
+  useEffect(() => editor.current?.setErrors(server.build.errors.filter((e: { file: string }) => e.file === file)), [server.build.errors, file])
   const threads: any[] = server.threads
 
   useEffect(() => {

@@ -9,6 +9,7 @@ import * as latex from './latex.ts'
 import * as git from './git.ts'
 import * as kernel from './kernel.ts'
 import { isNotebook, parse, serialize } from './notebook.ts'
+import { texNames } from './text.ts'
 
 const DIST = path.join(import.meta.dirname, '..', 'dist')
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.map': 'application/json', '.woff2': 'font/woff2' }
@@ -70,6 +71,10 @@ const routes: Record<string, Handler> = {
   },
 
   'GET /api/tex-root': () => ({ root: latex.texRoot() }),
+  'GET /api/tex/names': () => {
+    const files = tree()
+    return texNames(files.filter((f) => /\.(tex|sty|cls)$/i.test(f)).map(readText), files.filter((f) => f.endsWith('.bib')).map(readText))
+  },
   'POST /api/focus': ({ file }) => latex.setFocus(file),
   'POST /api/build': () => latex.scheduleBuild(),
   'POST /api/pdf-to-source': ({ page, x, y }) => latex.pdfToSource(page, x, y),

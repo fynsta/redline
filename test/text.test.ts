@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs } from '../server/text.ts'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames } from '../server/text.ts'
 
 test('locate: unique, nearest to hint, ambiguous, absent', () => {
   assert.equal(locate('a b c', 'b'), 2)
