@@ -1,8 +1,8 @@
 // The CodeMirror editor: source text with thread anchors and proposed edits drawn into it.
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
-import { lintGutter, setDiagnostics } from '@codemirror/lint'
-import { texCompletions } from './complete.ts'
+import { lintGutter } from '@codemirror/lint'
+import { buildIssues, showBuildIssues, texLanguageData, texSupport } from './tex.ts'
 import { Decoration, WidgetType, keymap, showTooltip, type DecorationSet, type Tooltip } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { HighlightStyle, StreamLanguage, type StreamParser, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -158,13 +158,15 @@ const notebookIn = (code: string) => {
   const name = code.toLowerCase()
   return (notebooks[name] ??= notebook(MODES[name] ?? python))
 }
-const languageFor = (file: string): Extension => (isNotebook(file) ? notebookIn('python') : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? [StreamLanguage.define(stex), EditorState.languageData.of(() => [{ autocomplete: texCompletions }])] : [])
+const languageFor = (file: string, tex: Extension): Extension =>
+  isNotebook(file) ? notebookIn('python') : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? [StreamLanguage.define(stex), EditorState.languageData.of(() => [texLanguageData]), tex] : []
 
 export function createEditor(
   parent: HTMLElement,
-  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean },
+  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean; /** Shows a file at a line. */ open: (file: string, line: number) => void },
 ) {
   let loading = false
+  const tex = texSupport(on.open)
   /** A box under the selection to comment on it; a click in it takes the keyboard, Esc gives it back. */
   const askBox = (view: EditorView) => {
     const dom = document.createElement('div')
@@ -210,6 +212,7 @@ export function createEditor(
       basicSetup,
       searchBar,
       lintGutter(),
+      buildIssues,
       EditorView.lineWrapping,
       language.of([]),
       scheme.of(light),
@@ -252,7 +255,7 @@ export function createEditor(
     /** Opens another file. */
     open(file: string, text: string) {
       loading = true
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, effects: [language.reconfigure(languageFor(file)), cells.reconfigure(isNotebook(file) ? notebookCells : []), setCells.of([]), closeCells.of(null)], scrollIntoView: true })
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, effects: [language.reconfigure(languageFor(file, tex)), cells.reconfigure(isNotebook(file) ? notebookCells : []), setCells.of([]), closeCells.of(null)], scrollIntoView: true })
       loading = false
     },
     /** Takes the file's new content from disk, changing only what differs so the cursor stays. */
@@ -266,15 +269,8 @@ export function createEditor(
     },
     /** What the open notebook's file holds for each cell, and the language of its code. */
     setCells: (data: Cell[], code: string) => view.dispatch({ effects: [setCells.of(data), language.reconfigure(notebookIn(code))] }),
-    /** Marks the build's errors on their lines of the open file; they move with the text until the next build. */
-    setErrors(errors: { line: number; message: string }[]) {
-      const doc = view.state.doc
-      const diagnostics = errors.filter((e) => e.line >= 1 && e.line <= doc.lines).map((e) => {
-        const line = doc.line(e.line)
-        return { from: line.from, to: line.to, severity: 'error' as const, message: e.message, source: 'LaTeX' }
-      })
-      view.dispatch(setDiagnostics(view.state, diagnostics))
-    },
+    /** Marks the build's errors and warnings on their lines of the open file; they move with the text until the next build. */
+    setIssues: (issues: { line: number; message: string; severity: 'error' | 'warning' }[]) => showBuildIssues(view, issues),
     setMarks: (marks: Mark[]) => view.dispatch({ effects: setMarks.of(marks) }),
     /** Puts the cursor at `pos`, or selects up to `to`, and takes the keyboard. */
     reveal(pos: number, to = pos) {

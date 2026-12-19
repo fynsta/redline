@@ -210,14 +210,132 @@ export function fitDiff(diff: string, limit: number): string {
 /** The arguments of the \include commands in LaTeX source, as written; commented-out lines are left out. */
 export const includeArgs = (tex: string) => [...tex.matchAll(/^[^%\n]*?\\include\{([^}]+)\}/gm)].map((m) => m[1].trim())
 
-/** What LaTeX completion offers from the project: \label names, .bib keys, and the commands and environments it defines. */
-export function texNames(texs: string[], bibs: string[]) {
-  const uncommented = texs.map((tex) => tex.replace(/(^|[^\\])%.*$/gm, '$1')).join('\n')
-  const all = (re: RegExp, text: string) => [...new Set([...text.matchAll(re)].map((m) => m[1].trim()))]
-  return {
-    labels: all(/\\label\{([^}]+)\}/g, uncommented),
-    keys: all(/@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)\s*,/gi, bibs.join('\n')),
-    commands: all(/\\(?:(?:(?:re)?new|provide)command\*?|DeclareMathOperator\*?|def)\s*\{?\\([A-Za-z]+)/g, uncommented),
-    envs: all(/\\(?:newenvironment|newtheorem)\*?\{([^}]+)\}/g, uncommented),
+/** The text inside the braces that open at `at`, braces nested in it kept; null when they do not close. */
+export function braced(text: string, at: number): string | null {
+  if (text[at] !== '{') return null
+  for (let i = at + 1, depth = 1; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === '{') depth++
+    else if (text[i] === '}' && !--depth) return text.slice(at + 1, i)
   }
+  return null
+}
+
+/** LaTeX without its comments; the lines stay where they were. */
+const uncomment = (tex: string) => tex.replace(/(^|[^\\])%.*$/gm, '$1')
+/** Turns an offset into a line number, counted from 1. */
+function lineOf(text: string) {
+  const starts = [0]
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
+  return (offset: number) => {
+    let low = 0, high = starts.length - 1
+    while (low < high) {
+      const mid = (low + high + 1) >> 1
+      if (starts[mid] <= offset) low = mid
+      else high = mid - 1
+    }
+    return low + 1
+  }
+}
+/** A .bib field's value with its braces and quotes taken off. */
+function bibField(entry: string, name: string) {
+  const m = new RegExp(`(?:^|[,\\s])${name}\\s*=\\s*`, 'i').exec(entry)
+  if (!m) return ''
+  const at = m.index + m[0].length
+  const value = entry[at] === '{' ? braced(entry, at) : entry[at] === '"' ? entry.slice(at + 1, entry.indexOf('"', at + 1)) : /^[^,}\s]+/.exec(entry.slice(at))?.[0]
+  return (value ?? '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim()
+}
+
+export type TexNames = ReturnType<typeof texNames>
+
+/**
+ * What the editor knows about a LaTeX project: where each \label and .bib key is, the commands and environments
+ * it defines, and the macros among those that the math preview can expand.
+ */
+export function texNames(files: { file: string; text: string }[]) {
+  const labels: { name: string; file: string; line: number; context: string }[] = []
+  const keys: { name: string; file: string; line: number; info: string }[] = []
+  const commands = new Set<string>()
+  const envs = new Set<string>()
+  const macros: Record<string, string> = {}
+  for (const { file, text } of files) {
+    const line = lineOf(text)
+    if (file.endsWith('.bib')) {
+      for (const m of text.matchAll(/@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)\s*,/gi)) {
+        const next = text.indexOf('\n@', m.index)
+        const entry = text.slice(m.index, next < 0 ? undefined : next)
+        const [author, year, title] = ['author', 'year', 'title'].map((field) => bibField(entry, field))
+        keys.push({ name: m[1], file, line: line(m.index), info: author || title ? `${author}${year ? ` (${year})` : ''}. ${title}` : '' })
+      }
+      continue
+    }
+    const tex = uncomment(text)
+    const lines = text.split('\n')
+    for (const m of tex.matchAll(/\\label\{([^}]+)\}/g)) {
+      const at = line(m.index)
+      labels.push({ name: m[1].trim(), file, line: at, context: lines[at - 1].trim() })
+    }
+    for (const m of tex.matchAll(/\\((?:re)?newcommand\*?|providecommand\*?|DeclareMathOperator\*?|def)\s*(\{\s*)?\\([A-Za-z]+)\s*\}?\s*(\[\d\])?(\[[^\]]*\])?\s*/g)) {
+      commands.add(m[3])
+      // a body only where it follows the name: \def\x#1{...} has none the preview could use
+      const body = braced(tex, m.index + m[0].length)
+      if (body != null) macros['\\' + m[3]] = m[1].startsWith('DeclareMathOperator') ? `\\operatorname{${body}}` : body
+    }
+    for (const m of tex.matchAll(/\\(?:newenvironment|newtheorem)\*?\{([^}]+)\}/g)) envs.add(m[1].trim())
+  }
+  return { labels, keys, commands: [...commands], envs: [...envs], macros }
+}
+
+const LEVELS: Record<string, number> = { part: 0, chapter: 1, section: 2, subsection: 3, subsubsection: 4 }
+
+/** The headings of a LaTeX document in reading order: those of a file it \input's or \include's sit where it is read. */
+export function texOutline(root: string, read: (file: string) => string | null) {
+  const headings: { file: string; line: number; level: number; title: string }[] = []
+  const seen = new Set<string>()
+  // LaTeX looks for an \input file from the folder it runs in: the root's
+  const folder = root.includes('/') ? root.slice(0, root.lastIndexOf('/') + 1) : ''
+  const walk = (file: string) => {
+    const text = seen.has(file) ? null : read(file)
+    if (text == null) return
+    seen.add(file)
+    const tex = uncomment(text)
+    const line = lineOf(tex)
+    for (const m of tex.matchAll(/\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\])?\s*(?=\{)|\\(?:input|include)\s*\{([^}]+)\}/g)) {
+      if (m[2]) {
+        let next = (folder + m[2].trim().replace(/\.tex$/, '') + '.tex').replace(/(^|\/)\.\//g, '$1')
+        // a path out of a folder and back, chapters/../x, as the project lists it
+        while (/[^/.][^/]*\/\.\.\//.test(next)) next = next.replace(/[^/.][^/]*\/\.\.\//, '')
+        walk(next)
+      } else {
+        const title = braced(tex, m.index + m[0].length)
+        if (title != null) headings.push({ file, line: line(m.index), level: LEVELS[m[1]], title: title.replace(/\s+/g, ' ').trim() })
+      }
+    }
+  }
+  walk(root)
+  return headings
+}
+
+/**
+ * Overfull lines and LaTeX's warnings in a build log, each in the file whose parenthesis was open where it was
+ * written, as the log names that file. Undefined references and citations are left to the editor, which sees them as you type.
+ */
+export function warningsIn(log: string) {
+  const warnings: { file: string; line: number; message: string }[] = []
+  // TeX writes "(file" when it starts reading a file and ")" when done; other parentheses mostly come in pairs
+  // shortcut: a lone parenthesis in a message shifts the files after it; read the .fls with offsets if that bites
+  const open: (string | null)[] = []
+  const scanner = /^Overfull \\hbox \(([^)]*) too wide\)[^\n]*?lines? (\d+)|^(?:LaTeX|Package \S+|Class \S+) Warning: ((?:(?!\n\n|Warning:)[\s\S])*?) on input line (\d+)\.|\(([^\s()]+\.\w+)?|\)/gm
+  for (const m of log.matchAll(scanner)) {
+    if (m[0] === ')') open.pop()
+    else if (m[0].startsWith('(')) open.push(m[5] ?? null)
+    else {
+      const file = open.findLast((name) => name !== null)
+      const message = m[1] ? `Overfull line: ${m[1]} too wide, the text runs into the margin` : m[3].replace(/\n\(\S+\)\s*/g, ' ').replace(/\s+/g, ' ').trim()
+      if (!file || /^(Reference|Citation) .* undefined$/.test(message)) continue
+      const warning = { file, line: Number(m[2] ?? m[4]), message }
+      if (!warnings.some((w) => w.file === file && w.line === warning.line && w.message === message)) warnings.push(warning)
+    }
+  }
+  return warnings
 }

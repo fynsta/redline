@@ -1,16 +1,26 @@
-// The PDF pane: pages drawn when scrolled into view, clicks reported in PDF points for SyncTeX, links followed.
+// The PDF pane: pages drawn when scrolled into view, clicks reported in PDF points for SyncTeX, links followed, zoom, search.
 import * as pdfjs from 'pdfjs-dist'
 
 pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs'
 
-export function createPdfPane(container: HTMLElement, onClick: (page: number, x: number, y: number) => void) {
+const MIN_ZOOM = 0.5
+const MAX_ZOOM = 4
+
+export function createPdfPane(container: HTMLElement, onClick: (page: number, x: number, y: number) => void, onZoom: (zoom: number) => void) {
   let scale = 1
+  /** times the width that fits the pane */
+  let zoom = 1
   let observer: IntersectionObserver | undefined
   let pdf: pdfjs.PDFDocumentProxy | undefined
   /** the pane width the pages were last fitted to */
   let width = 0
   /** where each followed internal link was clicked, in PDF points from the top of the document, for going back */
   const back: number[] = []
+  /** the search's matches, each a page and boxes in PDF points from its top left, and the one shown */
+  let hits: { page: number; boxes: { x: number; y: number; w: number; h: number }[] }[] = []
+  let hit = -1
+  /** each page's text, with where each of its text items starts in it; read once per PDF on the first search */
+  let pageTexts: Promise<{ text: string; items: { at: number; str: string; x: number; y: number; w: number; h: number }[] }[]> | undefined
 
   /** Fits the pages to the pane's width. A hidden pane has none: it is fitted when it shows. */
   async function layout() {
@@ -20,7 +30,7 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
     width = container.clientWidth
     // the same place in the document, whether the pages grew or the PDF is a new one
     const scrollTop = container.scrollTop / scale
-    scale = (width - 24) / first.getViewport({ scale: 1 }).width
+    scale = ((width - 24) / first.getViewport({ scale: 1 }).width) * zoom
     const pages: HTMLElement[] = []
     observer?.disconnect()
     observer = new IntersectionObserver(
@@ -59,6 +69,7 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
     }
     container.replaceChildren(...pages)
     container.scrollTop = scrollTop * scale
+    drawHits()
   }
 
   /** Puts the page's link annotations over it: web links open in a tab, links into the document scroll there. */
@@ -81,6 +92,12 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
           event.preventDefault()
           follow(note.dest)
         }
+        let wait: number
+        link.onmouseenter = () => { wait = window.setTimeout(() => preview(link, note.dest), 350) }
+        link.onmouseleave = () => {
+          clearTimeout(wait)
+          holder.querySelector('.rl-peek')?.remove()
+        }
       }
       // a double click on a link still goes to the source
       link.ondblclick = (event) => event.preventDefault()
@@ -88,20 +105,94 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
     }
   }
 
-  /** Scrolls to a named or explicit PDF destination and flashes it. */
-  async function follow(dest: string | any[]) {
-    if (!pdf) return
+  /** Where a named or explicit PDF destination points: its page, and PDF points from the page's top. */
+  async function resolve(dest: string | any[]) {
+    if (!pdf) return null
     const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : dest
-    if (!explicit) return
+    if (!explicit) return null
     const [ref, { name: fit }, ...args] = explicit
     const index = typeof ref === 'number' ? ref : await pdf.getPageIndex(ref)
     const page = await pdf.getPage(index + 1)
     // the destination's top edge, null when it keeps the current one: XYZ left top zoom, FitH/FitBH top, FitR left bottom right top
     const top = fit === 'XYZ' ? args[1] : fit === 'FitH' || fit === 'FitBH' ? args[0] : fit === 'FitR' ? args[3] : null
-    const y = top == null ? 0 : page.getViewport({ scale: 1 }).convertToViewportPoint(0, top)[1]
-    back.push(container.scrollTop / scale)
-    pane.goto(index + 1, Math.max(y, 0))
+    const left = fit === 'XYZ' || fit === 'FitR' ? args[0] : null
+    const [x, y] = page.getViewport({ scale: 1 }).convertToViewportPoint(left ?? 0, top ?? 0)
+    return { page, x: left == null ? 0 : Math.max(x, 0), y: top == null ? 0 : Math.max(y, 0) }
   }
+
+  /** Scrolls to a destination and flashes it. */
+  async function follow(dest: string | any[]) {
+    const to = await resolve(dest)
+    if (!to) return
+    back.push(container.scrollTop / scale)
+    pane.goto(to.page.pageNumber, to.y)
+  }
+
+  /** Shows the place a link points to in a small window under it, while the mouse is on it. */
+  async function preview(link: HTMLElement, dest: string | any[]) {
+    const to = await resolve(dest)
+    if (!to || !link.matches(':hover')) return
+    const peek = document.createElement('div')
+    peek.className = 'rl-peek'
+    // at the pages' own size, cut around the target, as wide as fits under the link inside the page
+    const holder = link.parentElement!
+    const width = Math.min(480, holder.offsetWidth - 8)
+    const viewport = to.page.getViewport({ scale: scale * devicePixelRatio })
+    const canvas = peek.appendChild(document.createElement('canvas'))
+    canvas.width = viewport.width
+    canvas.height = viewport.height
+    canvas.style.width = `${viewport.width / devicePixelRatio}px`
+    canvas.style.top = `${16 - to.y * scale}px`
+    canvas.style.left = `${Math.min(0, 16 - to.x * scale)}px`
+    peek.style.top = `${link.offsetTop + link.offsetHeight + 4}px`
+    peek.style.left = `${Math.max(4, Math.min(link.offsetLeft, holder.offsetWidth - width - 4))}px`
+    peek.style.width = `${width}px`
+    holder.querySelector('.rl-peek')?.remove()
+    holder.append(peek)
+    to.page.render({ canvas, viewport })
+  }
+
+  /** Reads each page's text for searching, with where each text item sits on the page. */
+  const readTexts = (shown: pdfjs.PDFDocumentProxy) =>
+    Promise.all(Array.from({ length: shown.numPages }, async (_, index) => {
+      const page = await shown.getPage(index + 1)
+      const viewport = page.getViewport({ scale: 1 })
+      let text = ''
+      const items = []
+      for (const item of (await page.getTextContent()).items) {
+        if (!('str' in item)) continue
+        const [x, baseline] = viewport.convertToViewportPoint(item.transform[4], item.transform[5])
+        const h = item.height || Math.hypot(item.transform[2], item.transform[3])
+        items.push({ at: text.length, str: item.str, x, y: baseline - h, w: item.width, h })
+        text += item.str + (item.hasEOL ? ' ' : '')
+      }
+      return { text: text.toLowerCase(), items }
+    }))
+
+  /** Marks the search's matches on the pages, the one shown stronger. */
+  function drawHits() {
+    for (const old of container.querySelectorAll('.rl-hit')) old.remove()
+    hits.forEach((match, index) => {
+      const holder = container.querySelector(`[data-page="${match.page}"]`)
+      for (const box of match.boxes) {
+        const mark = document.createElement('div')
+        mark.className = index === hit ? 'rl-hit on' : 'rl-hit'
+        Object.assign(mark.style, { left: `${box.x * scale}px`, top: `${box.y * scale}px`, width: `${box.w * scale}px`, height: `${box.h * scale}px` })
+        holder?.append(mark)
+      }
+    })
+  }
+
+  // Ctrl+wheel and a trackpad's pinch zoom the pages, refitted once the gesture settles
+  let zooming: number
+  container.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey) return
+    event.preventDefault()
+    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * Math.exp(-event.deltaY / 200)))
+    onZoom(zoom)
+    clearTimeout(zooming)
+    zooming = window.setTimeout(layout, 120)
+  }, { passive: false })
 
   // the mouse's back button, or Alt+Left in the pane, returns from a followed link
   const goBack = () => {
@@ -128,7 +219,55 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
   const pane = {
     async load(url: string) {
       pdf = await pdfjs.getDocument({ url }).promise
+      pageTexts = undefined
+      hits = []
+      hit = -1
       await layout()
+    },
+    /** Sets the zoom, 1 for the pane's width. */
+    setZoom(to: number) {
+      zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, to))
+      onZoom(zoom)
+      layout()
+    },
+    /** Finds `query` in the PDF, case ignored, and shows the first match from the page in view: how many there are, and its number. */
+    async search(query: string) {
+      const shown = pdf
+      if (!shown) return { count: 0, at: 0 }
+      pageTexts ??= readTexts(shown)
+      const pages = await pageTexts
+      const needle = query.toLowerCase().trim()
+      hits = []
+      if (needle) {
+        pages.forEach(({ text, items }, index) => {
+          for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+            const end = at + needle.length
+            // each text item the match covers, cut to the part of it that matches, by its share of the characters
+            const boxes = items.filter((item) => item.at < end && item.at + item.str.length > at && item.str.length).map((item) => {
+              const from = Math.max(at - item.at, 0) / item.str.length
+              const to = Math.min(end - item.at, item.str.length) / item.str.length
+              return { x: item.x + item.w * from, y: item.y, w: item.w * (to - from), h: item.h }
+            })
+            hits.push({ page: index + 1, boxes })
+          }
+        })
+      }
+      const inView = pane.spot()?.page ?? 1
+      hit = hits.length ? Math.max(0, hits.findIndex((match) => match.page >= inView)) : -1
+      return { count: hits.length, at: pane.step(0) }
+    },
+    /** Shows the next match (1), the previous one (-1) or the current one again (0); returns its number from 1. */
+    step(by: number) {
+      if (!hits.length) {
+        drawHits()
+        return 0
+      }
+      hit = (hit + by + hits.length) % hits.length
+      drawHits()
+      const match = hits[hit]
+      const holder = container.querySelector<HTMLElement>(`[data-page="${match.page}"]`)
+      if (holder && match.boxes[0]) container.scrollTop = holder.offsetTop + match.boxes[0].y * scale - container.clientHeight / 3
+      return hit + 1
     },
     /** Scrolls to a point (PDF points from the top left of `page`) and flashes a line there. */
     goto(page: number, y: number) {

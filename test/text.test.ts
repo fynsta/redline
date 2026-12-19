@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames } from '../server/text.ts'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames, texOutline, warningsIn } from '../server/text.ts'
 
 test('locate: unique, nearest to hint, ambiguous, absent', () => {
   assert.equal(locate('a b c', 'b'), 2)
@@ -164,4 +164,67 @@ test('diffWords: texts too long to compare word by word are one deletion and one
 test('statusWord says a git status code in a word', () => {
   assert.deepEqual(['M', 'MM', 'T', '??', 'A', 'AM', 'D', 'R', 'RM', 'UU', 'AA', 'DU'].map(statusWord),
     ['changed', 'changed', 'changed', 'new', 'new', 'new', 'deleted', 'renamed', 'renamed', 'conflict', 'conflict', 'conflict'])
+})
+
+test('texNames: where labels and bib keys are, own commands, macros and environments; commented lines skipped', () => {
+  const tex = String.raw`\newcommand{\R}{\mathbb{R}} \renewcommand\norm[1]{\lVert #1 \rVert} \DeclareMathOperator{\argmin}{arg\,min} \def\eps{\varepsilon}
+\newenvironment{claim}{}{} \newtheorem{lemma}{Lemma}
+\section{A}\label{sec:a} \begin{equation}\label{ eq:1 }\end{equation}
+% \label{gone} \newcommand{\gone}{}`
+  const bib = '@article{smith2020,\n  author = {Smith, Jane and Doe, J.},\n  title={{Deep} Things},\n year = 2020}\n@Book{ doe:b ,}\n@comment{not}\n@string{x = "y"}'
+  const names = texNames([{ file: 'a.tex', text: tex }, { file: 'refs.bib', text: bib }])
+  const context = String.raw`\section{A}\label{sec:a} \begin{equation}\label{ eq:1 }\end{equation}`
+  assert.deepEqual(names.labels, [
+    { name: 'sec:a', file: 'a.tex', line: 3, context },
+    { name: 'eq:1', file: 'a.tex', line: 3, context },
+  ])
+  assert.deepEqual(names.keys, [
+    { name: 'smith2020', file: 'refs.bib', line: 1, info: 'Smith, Jane and Doe, J. (2020). Deep Things' },
+    { name: 'doe:b', file: 'refs.bib', line: 5, info: '' },
+  ])
+  assert.deepEqual(names.commands, ['R', 'norm', 'argmin', 'eps'])
+  assert.deepEqual(names.macros, { '\\R': '\\mathbb{R}', '\\norm': '\\lVert #1 \\rVert', '\\argmin': '\\operatorname{arg\\,min}', '\\eps': '\\varepsilon' })
+  assert.deepEqual(names.envs, ['claim', 'lemma'])
+})
+
+test('texOutline: headings in reading order, through \\input and \\include, commented ones skipped', () => {
+  const files: Record<string, string> = {
+    'thesis/main.tex': String.raw`\chapter{Intro}
+\include{chapters/one}
+% \section{Hidden}
+\section*[short]{A {nested} title}\input{end}`,
+    'thesis/chapters/one.tex': String.raw`\section{One}\label{x}
+\subsection{Deeper}\input{./chapters/../end}`,
+    'thesis/end.tex': String.raw`\section{End}`,
+  }
+  assert.deepEqual(texOutline('thesis/main.tex', (file) => files[file] ?? null), [
+    { file: 'thesis/main.tex', line: 1, level: 1, title: 'Intro' },
+    { file: 'thesis/chapters/one.tex', line: 1, level: 2, title: 'One' },
+    { file: 'thesis/chapters/one.tex', line: 2, level: 3, title: 'Deeper' },
+    // read once: the second \input of it adds nothing
+    { file: 'thesis/end.tex', line: 1, level: 2, title: 'End' },
+    { file: 'thesis/main.tex', line: 4, level: 2, title: 'A {nested} title' },
+  ])
+})
+
+test('warningsIn: overfull boxes and LaTeX warnings, in the file whose parenthesis is open; not undefined references', () => {
+  const log = [
+    '(./main.tex (/usr/share/texmf/article.cls (size10.clo))',
+    '(./chapters/one.tex',
+    'Overfull \\hbox (12.5pt too wide) in paragraph at lines 7--9',
+    '[]\\T1/cmr/m/n/10 text|',
+    "LaTeX Warning: Reference `x' on page 1 undefined on input line 3.",
+    ') [1]',
+    'Package hyperref Warning: Token not allowed in a PDF string',
+    "(hyperref)                removing `math shift' on input line 12.",
+    '',
+    'Overfull \\hbox (12.5pt too wide) in paragraph at lines 7--9',
+    'Overfull \\hbox (12.5pt too wide) in paragraph at lines 7--9',
+    ')',
+  ].join('\n')
+  assert.deepEqual(warningsIn(log), [
+    { file: './chapters/one.tex', line: 7, message: 'Overfull line: 12.5pt too wide, the text runs into the margin' },
+    { file: './main.tex', line: 12, message: "Token not allowed in a PDF string removing `math shift'" },
+    { file: './main.tex', line: 7, message: 'Overfull line: 12.5pt too wide, the text runs into the margin' },
+  ])
 })

@@ -64,6 +64,8 @@ export const jobs: { id: number; label: string; activity: Step[] }[] = []
 export const build = {
   status: 'idle' as 'idle' | 'building' | 'ok' | 'failed',
   errors: [] as { file: string; line: number; message: string }[],
+  /** overfull lines and LaTeX's warnings from the last build's log */
+  warnings: [] as { file: string; line: number; message: string }[],
   hasPdf: false,
   version: 0,
   /** the one chapter the PDF holds, null for the whole document */

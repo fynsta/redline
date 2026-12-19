@@ -187,7 +187,7 @@ const EMPTY = {
   threads: [],
   jobs: [],
   load: { running: 0, queued: 0 },
-  build: { status: 'idle', errors: [], hasPdf: false, version: 0 },
+  build: { status: 'idle', errors: [], warnings: [], hasPdf: false, version: 0 },
   merge: { question: null },
 }
 
@@ -250,6 +250,10 @@ function App() {
   const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null)
   const [showResolved, setShowResolved] = useState(false)
   const [thisFile, setThisFile] = useStored('rl-this-file', false)
+  /** what the left pane lists: the files, or the LaTeX document's headings */
+  const [navView, setNavView] = useStored<'files' | 'outline'>('rl-nav', 'files')
+  const [outline, setOutline] = useState<{ file: string; line: number; level: number; title: string }[]>([])
+  const refreshOutline = () => api('GET', '/api/tex/outline').then(setOutline, () => {})
   const [busy, setBusy] = useState('')
   const [offline, setOffline] = useState(false)
   const [filter, setFilter] = useState('')
@@ -271,6 +275,11 @@ function App() {
   const finder = useRef<HTMLInputElement>(null)
   const editor = useRef<ReturnType<typeof createEditor>>(undefined)
   const pdf = useRef<ReturnType<typeof createPdfPane>>(undefined)
+  const [pdfZoom, setPdfZoom] = useState(1)
+  /** the search in the PDF while its box is open: what it looks for, how many matches, and which one is shown */
+  const [pdfFind, setPdfFind] = useState<{ query: string; count: number; at: number } | null>(null)
+  const pdfFindBox = useRef<HTMLInputElement>(null)
+  const findTimer = useRef<number>(undefined)
   const current = useRef('')
   const dirty = useRef(false)
   const saveTimer = useRef<number>(undefined)
@@ -349,7 +358,7 @@ function App() {
 
   useEffect(() => {
     setFlush(save)
-    pdf.current = createPdfPane(pdfHost.current!, showInSource)
+    pdf.current = createPdfPane(pdfHost.current!, showInSource, setPdfZoom)
     editor.current = createEditor(editorHost.current!, {
       edit: () => {
         dirty.current = true
@@ -365,6 +374,7 @@ function App() {
       },
       toPdf: (line) => showInPdf(line),
       comment: async (text, on) => !!(await startThread({ quote: on.text, pos: on.from, text })),
+      open: (path, line) => act(() => openFile(path, (e) => e.revealLine(line))),
       run: (index) => {
         if (!isNotebook(current.current)) return false
         runCells([index])
@@ -373,13 +383,16 @@ function App() {
     })
 
     const onKey = (event: KeyboardEvent) => {
-      if (!(MAC ? event.metaKey : event.ctrlKey) || event.shiftKey) return
+      // taken by the editor: Cmd+B on a selection in LaTeX makes it bold
+      if (!(MAC ? event.metaKey : event.ctrlKey) || event.shiftKey || event.defaultPrevented) return
       // with Alt held the key is another character, so that one goes by its place on the keyboard
       const key = event.altKey ? event.code : event.key.toLowerCase()
       const ask = document.querySelector<HTMLTextAreaElement>('.rl-ask textarea')
       if (key === 'KeyM' && ask) ask.focus()
-      else if (key === 'p') reach('hideTree', finder)
+      else if (key === 'p') { setNavView('files'); reach('hideTree', finder) }
       else if (key === 'b') togglePane('hideTree')
+      // in the PDF pane Cmd+F searches the PDF; in the editor CodeMirror has it
+      else if (key === 'f' && (document.activeElement as HTMLElement | null)?.closest('.rl-preview')) openPdfFind()
       // api() saves pending typing first; the finished build reloads the PDF
       else if (key === 's') act(() => api('POST', '/api/build'))
       else return
@@ -408,6 +421,7 @@ function App() {
         clearTimeout(gitTimer)
         gitTimer = window.setTimeout(refreshGit, 500)
         api('GET', '/api/tree').then(setFiles)
+        refreshOutline()
         reload(path)
         if (path === current.current) setDiskVersion((v) => v + 1)
       })
@@ -415,6 +429,7 @@ function App() {
     connect()
 
     refreshGit()
+    refreshOutline()
     api('GET', '/api/root').then(({ root: dir }) => (root.current = dir), () => {})
     api('GET', '/api/tree').then(async (tree: string[]) => {
       setFiles(tree)
@@ -443,7 +458,13 @@ function App() {
   useEffect(() => setClosed((dirs) => dirs.filter((dir) => !file.startsWith(dir))), [file])
 
   const doc = useMemo(() => editor.current?.text() ?? '', [docVersion, file])
-  useEffect(() => editor.current?.setErrors(server.build.errors.filter((e: { file: string }) => e.file === file)), [server.build.errors, file])
+  useEffect(() => {
+    const here = (issue: { file: string }) => issue.file === file
+    editor.current?.setIssues([
+      ...server.build.errors.filter(here).map((e: any) => ({ ...e, severity: 'error' as const })),
+      ...server.build.warnings.filter(here).map((w: any) => ({ ...w, severity: 'warning' as const })),
+    ])
+  }, [server.build.errors, server.build.warnings, file])
   const threads: any[] = server.threads
 
   useEffect(() => {
@@ -469,13 +490,30 @@ function App() {
     const otherPages = shownChapter.current !== server.build.chapter
     shownChapter.current = server.build.chapter
     pdf.current!.load(`/api/pdf?v=${buildVersion}`).then(
-      () => { if (otherPages && editor.current) showInPdf(editor.current.cursorLine(), true) },
+      () => {
+        if (otherPages && editor.current) showInPdf(editor.current.cursorLine(), true)
+        // a search that is open finds again in the new PDF
+        setPdfFind((find) => { if (find?.query) searchPdf(find.query); return find })
+      },
       (error) => say(`PDF: ${error.message}`, true),
     )
   }, [buildVersion, server.build.hasPdf])
 
   useEffect(() => { refreshGit() }, [server.merge.question])
 
+  const searchPdf = (query: string) => pdf.current!.search(query).then(({ count, at }) => setPdfFind((find) => find && { ...find, count, at }))
+  const openPdfFind = () => {
+    setPdfFind((find) => find ?? { query: '', count: 0, at: 0 })
+    setTimeout(() => pdfFindBox.current?.select())
+  }
+  const closePdfFind = () => {
+    setPdfFind(null)
+    pdf.current!.search('')
+    pdfHost.current!.focus()
+  }
+
+  /** the outline's highest heading level, indented least */
+  const topLevel = Math.min(...outline.map((heading) => heading.level))
   const showPdf = isTex(file)
   const isMarkdown = /\.(md|markdown)$/i.test(file)
   const hasPreview = showPdf || isMarkdown
@@ -657,22 +695,46 @@ function App() {
       </header>
 
       <nav class="rl-tree" hidden={layout.hideTree} onContextMenu={(event) => { event.preventDefault(); setMenu({ ...menuAt(event), items: [{ label: 'New file…', run: () => newFile('') }, '-', ...pathItems('')] }) }}>
-        <input
-          ref={finder}
-          class="rl-find"
-          type="search"
-          placeholder={`Find file (${MAC ? '⌘' : 'Ctrl+'}P)`}
-          aria-label="Find file"
-          value={filter}
-          onInput={(event) => setFilter(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && matches[0]) act(() => openFile(matches[0], (e) => e.focus()))
-            if (event.key === 'Enter' || event.key === 'Escape') setFilter('')
-            if (event.key === 'Escape') editor.current!.focus()
-          }}
-        />
-        {filter ? matches.map((path) => <FileRow {...tree} path={path} hide={0} depth={0} />) : <Folder {...tree} paths={files} dir="" depth={0} />}
-        {filter && !matches.length && <p class="rl-hint">No file matches.</p>}
+        {outline.length > 0 && (
+          <div class="rl-navtabs" role="tablist">
+            <button role="tab" aria-selected={navView === 'files'} onClick={() => setNavView('files')}>Files</button>
+            <button role="tab" aria-selected={navView === 'outline'} onClick={() => setNavView('outline')}>Outline</button>
+          </div>
+        )}
+        {navView === 'outline' && outline.length > 0 ? (
+          <div class="rl-outline">
+            {outline.map((heading) => (
+              <button
+                class={heading.file === file ? 'here' : ''}
+                style={{ paddingLeft: `${8 + (heading.level - topLevel) * 12}px` }}
+                title={`${heading.file}:${heading.line}`}
+                // the PDF follows: a heading not in the chapter-only PDF stays quiet
+                onClick={() => act(() => openFile(heading.file, (e) => { e.revealLine(heading.line); showInPdf(heading.line, true) }))}
+              >
+                {heading.title}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <>
+          <input
+            ref={finder}
+            class="rl-find"
+            type="search"
+            placeholder={`Find file (${MAC ? '⌘' : 'Ctrl+'}P)`}
+            aria-label="Find file"
+            value={filter}
+            onInput={(event) => setFilter(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && matches[0]) act(() => openFile(matches[0], (e) => e.focus()))
+              if (event.key === 'Enter' || event.key === 'Escape') setFilter('')
+              if (event.key === 'Escape') editor.current!.focus()
+            }}
+          />
+          {filter ? matches.map((path) => <FileRow {...tree} path={path} hide={0} depth={0} />) : <Folder {...tree} paths={files} dir="" depth={0} />}
+          {filter && !matches.length && <p class="rl-hint">No file matches.</p>}
+          </>
+        )}
       </nav>
 
       <main class="rl-editor">
@@ -699,6 +761,38 @@ function App() {
       </main>
 
       <section class="rl-preview" hidden={!previewShown}>
+        {showPdf && server.build.hasPdf && (
+          <div class="rl-pdftools">
+            {pdfFind && (
+              <>
+                <input
+                  ref={pdfFindBox}
+                  type="search"
+                  placeholder="Find in PDF"
+                  aria-label="Find in the PDF"
+                  value={pdfFind.query}
+                  onInput={(event) => {
+                    const query = event.currentTarget.value
+                    setPdfFind({ query, count: 0, at: 0 })
+                    clearTimeout(findTimer.current)
+                    findTimer.current = window.setTimeout(() => searchPdf(query), 200)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') closePdfFind()
+                    if (event.key !== 'Enter') return
+                    const at = pdf.current!.step(event.shiftKey ? -1 : 1)
+                    setPdfFind((find) => find && { ...find, at })
+                  }}
+                />
+                <span class="rl-hint">{pdfFind.count ? `${pdfFind.at} / ${pdfFind.count}` : pdfFind.query ? 'No match' : ''}</span>
+              </>
+            )}
+            <button class="rl-iconbtn" aria-label="Find in the PDF" title={`Find in the PDF (${MAC ? '⌘' : 'Ctrl+'}F in the PDF)`} onClick={() => (pdfFind ? closePdfFind() : openPdfFind())}><Icon name="search" /></button>
+            <button aria-label="Zoom out" title="Zoom out" onClick={() => pdf.current!.setZoom(pdfZoom / 1.25)}>−</button>
+            <button title="Fit the width (Ctrl+scroll or pinch to zoom)" onClick={() => pdf.current!.setZoom(1)}>{Math.round(pdfZoom * 100)}%</button>
+            <button aria-label="Zoom in" title="Zoom in" onClick={() => pdf.current!.setZoom(pdfZoom * 1.25)}>+</button>
+          </div>
+        )}
         <div class="rl-pdf" ref={pdfHost} hidden={!showPdf} />
         {isMarkdown && (
           // sandboxed: scripts in a previewed file do not run (allow-same-origin only lets it load the math's stylesheet and fonts); as a document of its own it has to be told the scheme

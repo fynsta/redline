@@ -5,7 +5,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { project, state, build, changed, tree, abs } from './store.ts'
-import { includeArgs } from './text.ts'
+import { includeArgs, warningsIn } from './text.ts'
 
 const BUILD_TIMEOUT_MS = 5 * 60 * 1000
 // only gathers the files one action writes together; the pause after typing is the client's
@@ -56,7 +56,8 @@ export function setFocus(file: string) {
 
 const run = (command: string, args: string[], cwd: string, timeout = 30000, env: Record<string, string> = {}) =>
   new Promise<{ ok: boolean; out: string }>((resolve) =>
-    execFile(command, args, { cwd, timeout, maxBuffer: 64 << 20, env: { ...process.env, ...env } }, (error, stdout, stderr) => resolve({ ok: !error, out: stdout + stderr })),
+    // TeX breaks its output lines at 79 characters, which would cut errors, warnings and long paths
+    execFile(command, args, { cwd, timeout, maxBuffer: 64 << 20, env: { ...process.env, max_print_line: '10000', ...env } }, (error, stdout, stderr) => resolve({ ok: !error, out: stdout + stderr })),
   )
 
 /** What a format is built from: the root's text before \begin{document}, and how the format is set up. */
@@ -157,6 +158,14 @@ function errorsIn(log: string, cwd: string, copies?: string) {
   })
 }
 
+/** The warnings in a TeX run's .log that are about project files, named as the project names them. */
+function logWarnings(log: string, cwd: string) {
+  if (!fs.existsSync(log)) return []
+  return warningsIn(fs.readFileSync(log, 'latin1'))
+    .map((warning) => ({ ...warning, file: path.relative(project.root, path.resolve(cwd, warning.file)) }))
+    .filter((warning) => !warning.file.startsWith('..') && !path.isAbsolute(warning.file))
+}
+
 const TRY_TIMEOUT_MS = 2 * 60 * 1000
 
 /**
@@ -191,9 +200,8 @@ export async function tryBuild(files: Map<string, string>, id: string): Promise<
       state.settings.precompilePreamble &&
       preambleHash(preamble) === provenPreamble &&
       !inputsOf(path.join(formatDir, `${name}.fls`), cwd).some((file) => file !== abs(root) && copies.some((copy) => copy.from === file))
-    // TeX breaks its output lines at 79 characters, which would cut the errors: the copies' paths are long.
     // LaTeX looks a file up before it reads it, and that lookup knows no output folder: it finds the copies through TEXINPUTS
-    const env = { max_print_line: '10000', TEXINPUTS: out + path.delimiter + (process.env.TEXINPUTS ?? '') + path.delimiter }
+    const env = { TEXINPUTS: out + path.delimiter + (process.env.TEXINPUTS ?? '') + path.delimiter }
     let result: { ok: boolean; out: string }
     if (format) {
       // when every edit is in a chapter the root \include's, those chapters are enough
@@ -297,6 +305,7 @@ async function runBuild() {
   const errors = errorsIn(log, cwd)
   build.status = ok ? 'ok' : 'failed'
   build.errors = ok ? [] : errors.length ? errors : [{ file: root, line: 0, message: log.trim().split('\n').slice(-3).join(' ') }]
+  build.warnings = logWarnings(path.join(out, path.basename(root, '.tex') + '.log'), cwd)
   build.hasPdf = fs.existsSync(pdfPath()!)
   build.chapter = chapter?.file ?? null
   build.canChapter = chapters.length > 0

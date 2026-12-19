@@ -1,5 +1,6 @@
 // LaTeX completion: commands and math after a backslash, environments in \begin{}, labels in \ref{}, bib keys in \cite{}.
 import { snippet, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import type { TexNames } from '../server/text.ts'
 
 const COMMANDS = `section subsection subsubsection paragraph chapter part label ref eqref cref Cref autoref pageref cite citep citet
 textbf textit emph texttt textsc underline footnote item caption centering includegraphics input include usepackage url href
@@ -24,19 +25,25 @@ const ENVS = `equation equation* align align* gather gather* multline split case
 table table* tabular itemize enumerate description center flushleft flushright quote abstract theorem lemma proposition
 corollary definition remark example proof minipage verbatim frame`.split(/\s+/)
 
-type Names = { labels: string[]; keys: string[]; commands: string[]; envs: string[] }
-let names: Names = { labels: [], keys: [], commands: [], envs: [] }
+/** The project's names as last fetched; `loaded` is false until the first fetch is back. */
+export const known: { names: TexNames; loaded: boolean } = { names: { labels: [], keys: [], commands: [], envs: [], macros: {} }, loaded: false }
 let fetched = 0
-/** The project's names, fetched again when a few seconds old: labels change as you type. */
-async function projectNames() {
+let fetching: Promise<unknown> = Promise.resolve()
+/** The project's names, fetched again when a few seconds old: labels change as you type. A fetch on its way is waited for. */
+export async function projectNames() {
   if (Date.now() - fetched > 3000) {
     fetched = Date.now()
-    names = await fetch('/api/tex/names').then((r) => r.json()).catch(() => names)
+    fetching = fetch('/api/tex/names').then((r) => r.json()).then((names) => Object.assign(known, { names, loaded: true }), () => {})
   }
-  return names
+  await fetching
+  return known.names
 }
 
 const unique = (words: string[]) => [...new Set(words)]
+/** Commands whose argument names a \label: \ref, \eqref, \cref, \autoref…, but not \href. */
+export const isRef = (command: string) => /ref$/i.test(command) && command !== 'href'
+/** Commands whose argument names .bib keys: \cite, \citep, \parencite, \nocite… */
+export const isCite = (command: string) => /cite/i.test(command)
 
 export async function texCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   // inside the braces of a command, after its { or a comma: \cite{a,b|
@@ -55,8 +62,8 @@ export async function texCompletions(context: CompletionContext): Promise<Comple
           ? (view, completion, from, to) => snippet(`${env}}\n\t#{}\n\\end{${env}}`)(view, completion, from, view.state.sliceDoc(to, to + 1) === '}' ? to + 1 : to)
           : env,
       }))
-    } else if (/ref$/i.test(command)) options = project.labels.map((label) => ({ label, type: 'variable' }))
-    else if (/cite/i.test(command)) options = project.keys.map((key) => ({ label: key, type: 'text' }))
+    } else if (isRef(command)) options = project.labels.map((label) => ({ label: label.name, type: 'variable', detail: label.file, info: label.context }))
+    else if (isCite(command)) options = project.keys.map((key) => ({ label: key.name, type: 'text', info: key.info || undefined }))
     else return null
     return { from, options, validFor: /^[^{},\s]*$/ }
   }
