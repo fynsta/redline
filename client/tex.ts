@@ -1,59 +1,64 @@
 // What the editor adds for LaTeX: completion, hovers and Cmd-click on references, checks, a math preview, spell
-// checking of the prose only, folding of environments, $ closing, and Cmd+B / Cmd+I.
+// checking of the prose only, folding of environments, renaming, pasted images, $ closing, and Cmd+B / Cmd+I.
 import katex from 'katex'
-import { EditorSelection, Prec, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state'
+import { EditorSelection, Prec, StateEffect, StateField, type EditorState, type Extension, type Transaction } from '@codemirror/state'
 import { Decoration, EditorView, hoverTooltip, keymap, showTooltip, type Command, type DecorationSet, type Tooltip } from '@codemirror/view'
+import { snippet } from '@codemirror/autocomplete'
 import { foldService } from '@codemirror/language'
 import { forceLinting, linter, type Diagnostic } from '@codemirror/lint'
-import { isCite, isRef, known, projectNames, texCompletions } from './complete.ts'
+import { bibKeys, fileExists, inputPath, texUses, uncomment, type TexUse } from '../server/text.ts'
+import { known, namesStale, projectNames, texCompletions } from './complete.ts'
 
-/** A command's argument, or the one name of a comma list in it, that holds `pos`: \cite{a,|b} gives b. */
-function argAt(state: EditorState, pos: number) {
-  const line = state.doc.lineAt(pos)
-  for (const m of line.text.matchAll(/\\([A-Za-z]+)\*?(?:\[[^\]]*\])*\{([^}]*)\}/g)) {
-    const open = line.from + m.index + m[0].length - m[2].length - 1
-    if (pos <= open || pos > open + m[2].length + 1) continue
-    let from = open + 1
-    for (const part of m[2].split(',')) {
-      const to = from + part.length
-      if (pos >= from && pos <= to) return { command: m[1], name: part.trim(), from, to }
-      from = to + 1
-    }
-  }
-  return null
+/** Calls `rescan` for each paragraph an edit touched, out to the blank lines on either side: no argument or formula crosses one. */
+function eachEditedParagraph({ state, changes }: Transaction, rescan: (from: number, to: number) => void) {
+  changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+    let start = state.doc.lineAt(fromB)
+    let end = state.doc.lineAt(toB)
+    // at least one line each way: an edit that leaves its own line blank changes the paragraphs beside it
+    if (start.number > 1) do start = state.doc.line(start.number - 1); while (start.number > 1 && start.text.trim())
+    if (end.number < state.doc.lines) do end = state.doc.line(end.number + 1); while (end.number < state.doc.lines && end.text.trim())
+    rescan(start.from, end.to)
+  })
 }
 
-/** Where a name in a \ref or \cite is defined, with what to show about it; undefined when it is nowhere. */
-function lookup(command: string, name: string) {
-  if (isRef(command)) {
+const usesIn = (state: EditorState, from: number, to: number) =>
+  texUses(uncomment(state.sliceDoc(from, to))).map((use) => ({ ...use, from: from + use.from, to: from + use.to }))
+/** Every label, reference, citation and file name in the text, in order; an edit rescans only the paragraphs it touches. */
+export const uses = StateField.define<TexUse[]>({
+  create: (state) => usesIn(state, 0, state.doc.length),
+  update(found, transaction) {
+    if (!transaction.docChanged) return found
+    found = found.map((use) => ({ ...use, from: transaction.changes.mapPos(use.from, 1), to: transaction.changes.mapPos(use.to, -1) }))
+    eachEditedParagraph(transaction, (from, to) => {
+      found = [...found.filter((use) => use.to < from), ...usesIn(transaction.state, from, to), ...found.filter((use) => use.from > to)]
+    })
+    return found
+  },
+})
+const useAt = (state: EditorState, pos: number) => state.field(uses).find((use) => pos >= use.from && pos <= use.to)
+
+/** Where a label or key that is used is defined, with what to show about it; undefined when it is nowhere. */
+function lookup({ kind, name }: TexUse) {
+  if (kind === 'ref') {
     const label = known.names.labels.find((l) => l.name === name)
     return label && { file: label.file, line: label.line, text: label.context }
   }
-  if (isCite(command)) {
-    const key = known.names.keys.find((k) => k.name === name)
-    return key && { file: key.file, line: key.line, text: key.info || key.name }
-  }
-}
-
-let rootFolder: Promise<string> | undefined
-/** The project path of the file an \input or \include names: LaTeX reads it from the root's folder. */
-const inputFile = async (arg: string) => {
-  rootFolder ??= fetch('/api/tex-root').then((r) => r.json()).then(({ root }) => (root?.includes('/') ? root.slice(0, root.lastIndexOf('/') + 1) : ''), () => '')
-  return (await rootFolder) + arg.replace(/\.tex$/, '') + '.tex'
+  const key = known.names.keys.find((k) => k.name === name)
+  return key && { file: key.file, line: key.line, text: key.info || key.name }
 }
 
 const hovers = hoverTooltip((view, pos) => {
-  const arg = argAt(view.state, pos)
-  if (!arg || !(isRef(arg.command) || isCite(arg.command)) || !arg.name) return null
-  const found = lookup(arg.command, arg.name)
+  const use = useAt(view.state, pos)
+  if (use?.kind !== 'ref' && use?.kind !== 'cite') return null
+  const found = lookup(use)
   return {
-    pos: arg.from,
-    end: arg.to,
+    pos: use.from,
+    end: use.to,
     create() {
       const dom = document.createElement('div')
       dom.className = 'rl-texhover'
       const where = dom.appendChild(document.createElement('small'))
-      where.textContent = found ? `${found.file}:${found.line} · ${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}click to open` : 'Not defined anywhere in the project'
+      where.textContent = found ? `${found.file}:${found.line} · ${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}click to open · F2 to rename` : 'Not defined anywhere in the project'
       if (found) dom.appendChild(document.createElement('div')).textContent = found.text
       return { dom }
     },
@@ -66,11 +71,11 @@ const jumps = (open: (file: string, line: number) => void) =>
     mousedown(event, view) {
       if (!(event.metaKey || event.ctrlKey)) return false
       const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
-      const arg = pos == null ? null : argAt(view.state, pos)
-      if (!arg?.name) return false
-      if (arg.command === 'input' || arg.command === 'include') inputFile(arg.name).then((file) => open(file, 1))
+      const use = pos == null ? undefined : useAt(view.state, pos)
+      if (!use || use.kind === 'label' || use.kind === 'graphic') return false
+      if (use.kind === 'input') open(inputPath(known.names.root, use.name), 1)
       else {
-        const found = lookup(arg.command, arg.name)
+        const found = lookup(use)
         if (!found) return false
         open(found.file, found.line)
       }
@@ -81,6 +86,7 @@ const jumps = (open: (file: string, line: number) => void) =>
 
 /** The last build's errors and warnings in the open file, carried along as the text changes until the next build. */
 const setIssues = StateEffect.define<Diagnostic[]>()
+const checkAgain = StateEffect.define<null>()
 export const buildIssues = StateField.define<Diagnostic[]>({
   create: () => [],
   update(issues, transaction) {
@@ -98,35 +104,63 @@ export function showBuildIssues(view: EditorView, issues: { line: number; messag
   view.dispatch({ effects: setIssues.of(diagnostics) })
   forceLinting(view)
 }
-
-/** \ref's to labels and \cite's of keys that are nowhere in the project. */
-function undefinedNames(state: EditorState): Diagnostic[] {
-  const text = state.doc.toString()
-  // labels of this file count before it is saved
-  const labels = new Set([...known.names.labels.map((l) => l.name), ...[...text.matchAll(/\\label\{([^}]+)\}/g)].map((m) => m[1].trim())])
-  const keys = new Set(known.names.keys.map((k) => k.name))
-  const found: Diagnostic[] = []
-  for (const m of text.matchAll(/\\([A-Za-z]+)\*?(?:\[[^\]]*\])*\{([^}]*)\}/g)) {
-    const ref = isRef(m[1])
-    // a project whose bibliography is outside it has no keys to check against
-    if (!ref && !(isCite(m[1]) && keys.size)) continue
-    let from = m.index + m[0].length - m[2].length - 1
-    for (const part of m[2].split(',')) {
-      const name = part.trim()
-      if (name && name !== '*' && !(ref ? labels : keys).has(name)) {
-        const start = from + part.indexOf(name)
-        found.push({ from: start, to: start + name.length, severity: 'warning', message: ref ? `No \\label{${name}} in the project` : `No entry ${name} in the project's .bib files`, source: 'LaTeX' })
-      }
-      from += part.length + 1
-    }
-  }
-  return found
+/** Checks the open file again after a file of the project changed. */
+export function recheck(view: EditorView) {
+  namesStale()
+  view.dispatch({ effects: checkAgain.of(null) })
+  forceLinting(view)
 }
 
-const checks = linter(async (view) => {
-  await projectNames()
-  return [...view.state.field(buildIssues), ...(known.loaded ? undefinedNames(view.state) : [])]
-}, { delay: 500 })
+const warn = ({ from, to }: { from: number; to: number }, message: string): Diagnostic => ({ from, to, severity: 'warning', message, source: 'LaTeX' })
+/** Nothing is wrong with it, it is only not needed: shown faded, without a mark beside the line. */
+const unused = ({ from, to }: { from: number; to: number }, message: string): Diagnostic => ({ from, to, severity: 'hint', markClass: 'rl-unused', message, source: 'LaTeX' })
+
+/** What is wrong with the names in a .tex file: undefined, defined twice, of a file that is not there, or never used. */
+function checkTex(file: string, found: TexUse[]): Diagnostic[] {
+  const { names } = known
+  // what the open file defines and uses counts before it is saved
+  const mine = found.filter((use) => use.kind === 'label')
+  const others = names.labels.filter((label) => label.file !== file)
+  const labels = new Set([...others, ...mine].map((label) => label.name))
+  const refs = new Set([...names.refs, ...found.filter((use) => use.kind === 'ref').map((use) => use.name)])
+  const keys = new Set(names.keys.map((key) => key.name))
+  return found.flatMap((use) => {
+    const { kind, name } = use
+    if (kind === 'ref') return labels.has(name) ? [] : warn(use, `No \\label{${name}} in the project`)
+    // a project whose bibliography is outside it has no keys to check against
+    if (kind === 'cite') return name === '*' || !keys.size || keys.has(name) ? [] : warn(use, `No entry ${name} in the project's .bib files`)
+    if (kind !== 'label') return fileExists(use, names) ? [] : warn(use, `No file ${name} in the project`)
+    // two documents of one project may each have the label
+    const twin = names.document.includes(file) ? others.find((label) => label.name === name && names.document.includes(label.file)) : undefined
+    if (twin) return warn(use, `${name} is also a label in ${twin.file}:${twin.line}: a reference to it goes to only one of them`)
+    if (mine.filter((label) => label.name === name).length > 1) return warn(use, `${name} is a label twice in this file: a reference to it goes to only one of them`)
+    return refs.has(name) ? [] : unused(use, 'Nothing refers to this label')
+  })
+}
+
+/** Entries of a .bib file that are there twice or never cited. */
+function checkBib(file: string, text: string): Diagnostic[] {
+  const { cites, keys } = known.names
+  const mine = bibKeys(text)
+  return mine.flatMap((key) => {
+    const twin = keys.find((other) => other.name === key.name && other.file !== file)
+    if (twin) return warn(key, `${key.name} is also an entry in ${twin.file}:${twin.line}`)
+    if (mine.filter((other) => other.name === key.name).length > 1) return warn(key, `${key.name} is an entry twice in this file`)
+    // a .bib file on its own cites nothing: that says nothing about its entries
+    return !cites.length || cites.includes('*') || cites.includes(key.name) ? [] : unused(key, 'Nothing cites this entry')
+  })
+}
+
+const checks = (file: string) =>
+  linter(async (view) => {
+    await projectNames()
+    const names = !known.loaded ? [] : file.endsWith('.bib') ? checkBib(file, view.state.doc.toString()) : checkTex(file, view.state.field(uses))
+    return [...view.state.field(buildIssues), ...names]
+  }, {
+    delay: 500,
+    // a build that finishes and a change in another file come without an edit here
+    needsRefresh: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(setIssues) || effect.is(checkAgain))),
+  })
 
 const MATH_ENVS = /^(equation|align|gather|multline|eqnarray|displaymath|math)\*?$/
 /** The formula around `pos`, as KaTeX takes it: display math, an environment, \( \) or $ $. */
@@ -212,7 +246,7 @@ const NO_SPELL = new RegExp(
     String.raw`\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}${INSIDE}\\end\{\1\2\}`,
     String.raw`\$\$${INSIDE}\$\$`, String.raw`\$(?:\\.|(?!\n\s*\n)[^$\\])*\$`, String.raw`\\\[${INSIDE}\\\]`, String.raw`\\\(${INSIDE}\\\)`,
     String.raw`(?<!\\)%.*`,
-    String.raw`\\(?:label|\w*ref|[cC]ref|\w*cite\w*|begin|end|usepackage|documentclass|input|include|includegraphics|bibliography\w*|url|href|(?:re)?newcommand|newenvironment|ref)\*?(?:\[[^\]]*\])*\{[^}]*\}`,
+    String.raw`\\(?!hyperref)(?:label|\w*ref|[cC]ref|\w*cite\w*|begin|end|usepackage|documentclass|input|include|includegraphics|bibliography\w*|url|href|(?:re)?newcommand|newenvironment|ref)\*?(?:\[[^\]]*\])*\{[^}]*\}`,
     String.raw`\\[A-Za-z@]+\*?`,
   ].join('|'),
   'g',
@@ -221,22 +255,13 @@ const noSpell = Decoration.mark({ attributes: { spellcheck: 'false' } })
 /** The marks for from..to, which starts at the start of a line. */
 const skipSpelling = (state: EditorState, from: number, to: number) =>
   [...state.sliceDoc(from, to).matchAll(NO_SPELL)].filter((m) => m[0]).map((m) => noSpell.range(from + m.index, from + m.index + m[0].length))
-/** The paragraph around from..to, out to the blank lines on either side. */
-function paragraphAround(state: EditorState, from: number, to: number) {
-  let start = state.doc.lineAt(from)
-  let end = state.doc.lineAt(to)
-  while (start.number > 1 && start.text.trim()) start = state.doc.line(start.number - 1)
-  while (end.number < state.doc.lines && end.text.trim()) end = state.doc.line(end.number + 1)
-  return { from: start.from, to: end.to }
-}
 /** Marks what the spell checker skips; an edit rescans only the paragraphs it touches. */
 export const spelling = StateField.define<DecorationSet>({
   create: (state) => Decoration.set(skipSpelling(state, 0, state.doc.length)),
   update(marks, transaction) {
     if (!transaction.docChanged) return marks
     marks = marks.map(transaction.changes)
-    transaction.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
-      const { from, to } = paragraphAround(transaction.state, fromB, toB)
+    eachEditedParagraph(transaction, (from, to) => {
       marks = marks.update({ filterFrom: from, filterTo: to, filter: () => false, add: skipSpelling(transaction.state, from, to) })
     })
     return marks
@@ -273,18 +298,105 @@ const wrapIn = (command: string, onlySelection: boolean): Command => (view) => {
   return true
 }
 
-/** Everything the editor adds for a .tex file; `open` shows a file at a line. */
-export const texSupport = (open: (file: string, line: number) => void): Extension => [
+/** What the editor asks of the app around it for LaTeX. */
+export type TexActions = {
+  /** Shows a file at a line. */
+  open: (file: string, line: number) => void
+  /** Asks for a label's or .bib key's new name and renames it in every file. */
+  rename: (kind: 'label' | 'key', name: string) => void
+  /** Saves an image in the project; its path for \includegraphics, or undefined when that failed. */
+  image: (image: File) => Promise<string | undefined>
+}
+
+/** F2 renames the label or .bib key the cursor is on. */
+const renameKey = (rename: TexActions['rename'], bib: boolean) =>
+  keymap.of([{
+    key: 'F2',
+    run: ({ state }) => {
+      const { head } = state.selection.main
+      if (bib) {
+        const key = bibKeys(state.doc.toString()).find((key) => head >= key.from && head <= key.to)
+        if (key) rename('key', key.name)
+        return !!key
+      }
+      const use = useAt(state, head)
+      if (!use || use.kind === 'input' || use.kind === 'graphic') return false
+      rename(use.kind === 'cite' ? 'key' : 'label', use.name)
+      return true
+    },
+  }])
+
+/** Images pasted or dropped are saved in the project and put in a figure, its caption selected. */
+const images = (save: TexActions['image']) => {
+  const insert = async (view: EditorView, files: File[]) => {
+    const figures: string[] = []
+    for (const file of files) {
+      const path = await save(file)
+      if (!path) continue
+      const label = path.slice(path.lastIndexOf('/') + 1).replace(/\.\w+$/, '')
+      const n = figures.length + 1
+      figures.push(`\\begin{figure}[htbp]\n\t\\centering\n\t\\includegraphics[width=0.8\\linewidth]{${path}}\n\t\\caption{#{${n}:Caption}}\n\t\\label{fig:${label}}\n\\end{figure}`)
+    }
+    if (!figures.length) return
+    // on lines of their own, without a blank one that would end the paragraph
+    const { from, to } = view.state.selection.main
+    const before = view.state.sliceDoc(view.state.doc.lineAt(from).from, from).trim() ? '\n' : ''
+    const after = view.state.sliceDoc(to, view.state.doc.lineAt(to).to).trim() ? '\n' : ''
+    snippet(before + figures.join('\n') + after + '#{}')(view, null, from, to)
+    view.focus()
+  }
+  const imagesIn = (data: DataTransfer | null) => [...(data?.files ?? [])].filter((file) => /^image\/|^application\/pdf$/.test(file.type))
+  return EditorView.domEventHandlers({
+    paste(event, view) {
+      const files = imagesIn(event.clipboardData)
+      // text copied from Word or a web page brings a picture of itself along
+      if (!files.length || (event.clipboardData!.getData('text/html') && event.clipboardData!.getData('text/plain'))) return false
+      insert(view, files)
+      event.preventDefault()
+      return true
+    },
+    drop(event, view) {
+      const files = imagesIn(event.dataTransfer)
+      if (!files.length) return false
+      // after the line it is dropped on: the pointer is hardly ever between two sentences
+      view.dispatch({ selection: { anchor: view.state.doc.lineAt(view.posAtCoords({ x: event.clientX, y: event.clientY }, false)).to } })
+      insert(view, files)
+      event.preventDefault()
+      return true
+    },
+  })
+}
+
+/** Cites a key at the cursor: in the \cite it is in, else in a new one. */
+export function insertCite(view: EditorView, key: string) {
+  const { to } = view.state.selection.main
+  const line = view.state.doc.lineAt(to)
+  const inside = /\\\w*cite\w*\*?(?:\[[^\]]*\])*\{([^{}]*)$/i.exec(line.text.slice(0, to - line.from))
+  // after the key the cursor is in or before
+  const rest = inside ? /^[^,{}]*/.exec(line.text.slice(to - line.from))![0] : ''
+  const insert = !inside ? `\\cite{${key}}` : /(^|,)\s*$/.test(inside[1] + rest) ? key : `,${key}`
+  const at = to + rest.length
+  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, scrollIntoView: true })
+  view.focus()
+}
+
+/** What the editor adds for a .bib file. */
+export const bibSupport = (file: string, on: TexActions): Extension => [checks(file), renameKey(on.rename, true)]
+
+/** Everything the editor adds for a .tex file. */
+export const texSupport = (file: string, on: TexActions): Extension => [
   EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'off', autocapitalize: 'off' }),
   spelling,
+  uses,
   hovers,
-  jumps(open),
-  checks,
+  jumps(on.open),
+  checks(file),
   mathPreview,
   environments,
+  renameKey(on.rename, false),
+  images(on.image),
   // Cmd+B without a selection still shows or hides the file list
   Prec.high(keymap.of([{ key: 'Mod-b', run: wrapIn('textbf', true) }, { key: 'Mod-i', run: wrapIn('emph', false) }])),
-  EditorView.updateListener.of((update) => { if (update.docChanged) projectNames() }),
 ]
 
 export const texLanguageData = { autocomplete: texCompletions, closeBrackets: { brackets: ['(', '[', '{', '$'] } }

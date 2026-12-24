@@ -2,7 +2,7 @@
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { lintGutter } from '@codemirror/lint'
-import { buildIssues, showBuildIssues, texLanguageData, texSupport } from './tex.ts'
+import { bibSupport, buildIssues, insertCite, recheck, showBuildIssues, texLanguageData, texSupport, type TexActions } from './tex.ts'
 import { Decoration, WidgetType, keymap, showTooltip, type DecorationSet, type Tooltip } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { HighlightStyle, StreamLanguage, type StreamParser, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -158,15 +158,14 @@ const notebookIn = (code: string) => {
   const name = code.toLowerCase()
   return (notebooks[name] ??= notebook(MODES[name] ?? python))
 }
-const languageFor = (file: string, tex: Extension): Extension =>
-  isNotebook(file) ? notebookIn('python') : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? [StreamLanguage.define(stex), EditorState.languageData.of(() => [texLanguageData]), tex] : []
+const languageFor = (file: string, on: TexActions): Extension =>
+  isNotebook(file) ? notebookIn('python') : /\.(md|markdown)$/i.test(file) ? markdown() : /\.(tex|sty|cls)$/i.test(file) ? [StreamLanguage.define(stex), EditorState.languageData.of(() => [texLanguageData]), texSupport(file, on)] : /\.bib$/i.test(file) ? bibSupport(file, on) : []
 
 export function createEditor(
   parent: HTMLElement,
-  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean; /** Shows a file at a line. */ open: (file: string, line: number) => void },
+  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean } & TexActions,
 ) {
   let loading = false
-  const tex = texSupport(on.open)
   /** A box under the selection to comment on it; a click in it takes the keyboard, Esc gives it back. */
   const askBox = (view: EditorView) => {
     const dom = document.createElement('div')
@@ -211,7 +210,8 @@ export function createEditor(
     extensions: [
       basicSetup,
       searchBar,
-      lintGutter(),
+      // a label nobody uses is no reason for a mark beside the line
+      lintGutter({ markerFilter: (found) => found.filter((diagnostic) => diagnostic.severity !== 'hint') }),
       buildIssues,
       EditorView.lineWrapping,
       language.of([]),
@@ -255,7 +255,7 @@ export function createEditor(
     /** Opens another file. */
     open(file: string, text: string) {
       loading = true
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, effects: [language.reconfigure(languageFor(file, tex)), cells.reconfigure(isNotebook(file) ? notebookCells : []), setCells.of([]), closeCells.of(null)], scrollIntoView: true })
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: 0 }, effects: [language.reconfigure(languageFor(file, on)), cells.reconfigure(isNotebook(file) ? notebookCells : []), setCells.of([]), closeCells.of(null)], scrollIntoView: true })
       loading = false
     },
     /** Takes the file's new content from disk, changing only what differs so the cursor stays. */
@@ -271,6 +271,9 @@ export function createEditor(
     setCells: (data: Cell[], code: string) => view.dispatch({ effects: [setCells.of(data), language.reconfigure(notebookIn(code))] }),
     /** Marks the build's errors and warnings on their lines of the open file; they move with the text until the next build. */
     setIssues: (issues: { line: number; message: string; severity: 'error' | 'warning' }[]) => showBuildIssues(view, issues),
+    /** Checks the names in the open file again: a file of the project changed. */
+    recheck: () => recheck(view),
+    cite: (key: string) => insertCite(view, key),
     setMarks: (marks: Mark[]) => view.dispatch({ effects: setMarks.of(marks) }),
     /** Puts the cursor at `pos`, or selects up to `to`, and takes the keyboard. */
     reveal(pos: number, to = pos) {

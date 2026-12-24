@@ -1,6 +1,6 @@
-// LaTeX completion: commands and math after a backslash, environments in \begin{}, labels in \ref{}, bib keys in \cite{}.
+// LaTeX completion: commands and math after a backslash, environments in \begin{}, labels in \ref{}, bib keys in \cite{}, files in \input{} and \includegraphics{}.
 import { snippet, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
-import type { TexNames } from '../server/text.ts'
+import { folderOf, isCite, isFile, isRef, texNames, type TexNames } from '../server/text.ts'
 
 const COMMANDS = `section subsection subsubsection paragraph chapter part label ref eqref cref Cref autoref pageref cite citep citet
 textbf textit emph texttt textsc underline footnote item caption centering includegraphics input include usepackage url href
@@ -26,32 +26,40 @@ table table* tabular itemize enumerate description center flushleft flushright q
 corollary definition remark example proof minipage verbatim frame`.split(/\s+/)
 
 /** The project's names as last fetched; `loaded` is false until the first fetch is back. */
-export const known: { names: TexNames; loaded: boolean } = { names: { labels: [], keys: [], commands: [], envs: [], macros: {} }, loaded: false }
-let fetched = 0
+export const known: { names: TexNames; loaded: boolean } = { names: texNames([]), loaded: false }
+let stale = true
 let fetching: Promise<unknown> = Promise.resolve()
-/** The project's names, fetched again when a few seconds old: labels change as you type. A fetch on its way is waited for. */
+/** Has the names fetched again when they are next asked for: a file of the project changed. */
+export const namesStale = () => { stale = true }
+/** The project's names; a fetch on its way is waited for. */
 export async function projectNames() {
-  if (Date.now() - fetched > 3000) {
-    fetched = Date.now()
-    fetching = fetch('/api/tex/names').then((r) => r.json()).then((names) => Object.assign(known, { names, loaded: true }), () => {})
+  if (stale) {
+    stale = false
+    fetching = fetch('/api/tex/names').then((r) => (r.ok ? r.json() : Promise.reject())).then((names) => Object.assign(known, { names, loaded: true }), namesStale)
   }
   await fetching
   return known.names
 }
 
 const unique = (words: string[]) => [...new Set(words)]
-/** Commands whose argument names a \label: \ref, \eqref, \cref, \autoref…, but not \href. */
-export const isRef = (command: string) => /ref$/i.test(command) && command !== 'href'
-/** Commands whose argument names .bib keys: \cite, \citep, \parencite, \nocite… */
-export const isCite = (command: string) => /cite/i.test(command)
 
 export async function texCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   // inside the braces of a command, after its { or a comma: \cite{a,b|
-  const arg = context.matchBefore(/\\([A-Za-z]+)\*?\{[^{}\\]*$/)
+  const arg = context.matchBefore(/\\([A-Za-z]+)\*?(?:\[[^\]]*\])*\{[^{}\\]*$/)
   if (arg) {
     const command = /\\([A-Za-z]+)/.exec(arg.text)![1]
     const from = arg.to - /[^{,\s]*$/.exec(arg.text)![0].length
     const project = await projectNames()
+    if (isFile(command)) {
+      // as LaTeX looks for them: from the root's folder, and an image from \graphicspath's folders too
+      const folder = folderOf(project.root ?? '')
+      const tex = command !== 'includegraphics'
+      const options = project.files
+        .filter((file) => file.startsWith(folder) && file.endsWith('.tex') === tex && file !== project.root)
+        .map((file) => file.slice(folder.length))
+        .map((file) => ({ label: tex ? file.replace(/\.tex$/, '') : file.slice(project.graphicsPaths.find((path) => path && file.startsWith(path))?.length ?? 0), type: 'text' }))
+      return { from: arg.from + arg.text.lastIndexOf('{') + 1, options, validFor: /^[^{}]*$/ }
+    }
     let options: Completion[]
     if (command === 'begin' || command === 'end') {
       options = unique([...project.envs, ...ENVS]).map((env) => ({

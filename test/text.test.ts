@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames, texOutline, warningsIn } from '../server/text.ts'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames, texOutline, warningsIn, scanTex, texUses, renameTex, countWords, fileExists, tidyBib } from '../server/text.ts'
 
 test('locate: unique, nearest to hint, ambiguous, absent', () => {
   assert.equal(locate('a b c', 'b'), 2)
@@ -172,7 +172,7 @@ test('texNames: where labels and bib keys are, own commands, macros and environm
 \section{A}\label{sec:a} \begin{equation}\label{ eq:1 }\end{equation}
 % \label{gone} \newcommand{\gone}{}`
   const bib = '@article{smith2020,\n  author = {Smith, Jane and Doe, J.},\n  title={{Deep} Things},\n year = 2020}\n@Book{ doe:b ,}\n@comment{not}\n@string{x = "y"}'
-  const names = texNames([{ file: 'a.tex', text: tex }, { file: 'refs.bib', text: bib }])
+  const names = texNames([scanTex('a.tex', tex), scanTex('refs.bib', bib)])
   const context = String.raw`\section{A}\label{sec:a} \begin{equation}\label{ eq:1 }\end{equation}`
   assert.deepEqual(names.labels, [
     { name: 'sec:a', file: 'a.tex', line: 3, context },
@@ -198,12 +198,12 @@ test('texOutline: headings in reading order, through \\input and \\include, comm
     'thesis/end.tex': String.raw`\section{End}`,
   }
   assert.deepEqual(texOutline('thesis/main.tex', (file) => files[file] ?? null), [
-    { file: 'thesis/main.tex', line: 1, level: 1, title: 'Intro' },
-    { file: 'thesis/chapters/one.tex', line: 1, level: 2, title: 'One' },
-    { file: 'thesis/chapters/one.tex', line: 2, level: 3, title: 'Deeper' },
+    { file: 'thesis/main.tex', line: 1, level: 1, title: 'Intro', words: 7 },
+    { file: 'thesis/chapters/one.tex', line: 1, level: 2, title: 'One', words: 2 },
+    { file: 'thesis/chapters/one.tex', line: 2, level: 3, title: 'Deeper', words: 1 },
     // read once: the second \input of it adds nothing
-    { file: 'thesis/end.tex', line: 1, level: 2, title: 'End' },
-    { file: 'thesis/main.tex', line: 4, level: 2, title: 'A {nested} title' },
+    { file: 'thesis/end.tex', line: 1, level: 2, title: 'End', words: 1 },
+    { file: 'thesis/main.tex', line: 4, level: 2, title: 'A {nested} title', words: 3 },
   ])
 })
 
@@ -227,4 +227,44 @@ test('warningsIn: overfull boxes and LaTeX warnings, in the file whose parenthes
     { file: './main.tex', line: 12, message: "Token not allowed in a PDF string removing `math shift'" },
     { file: './main.tex', line: 7, message: 'Overfull line: 12.5pt too wide, the text runs into the margin' },
   ])
+})
+
+test('scanTex: a comment does not move the lines of what comes after it', () => {
+  assert.equal(scanTex('a.tex', '% a long comment about nothing much\n% and another one\n\\section{A}\n\\label{a}').labels[0].line, 4)
+})
+
+test('texUses: names in comma lists, options, \\hyperref[], ranges and \\cites; not \\href, macro arguments or across a blank line', () => {
+  const tex = String.raw`\label{eq:1} \cref{a, b} \cite[p.~3][x]{k1,k2} \hyperref[sec:a]{some text} \href{http://x}{y} \crefrange{c}{d}{no} \cites[1]{k3}[2]{k4} \includegraphics[width=1cm]{a,b.png} \input{ch/one} \newcommand{\r}[1]{\ref{#1}} \citestyle{plain}`
+  assert.deepEqual(texUses(tex).map((use) => `${use.kind} ${use.name}`), ['label eq:1', 'ref a', 'ref b', 'cite k1', 'cite k2', 'ref sec:a', 'ref c', 'ref d', 'cite k3', 'cite k4', 'graphic a,b.png', 'input ch/one'])
+  for (const use of texUses(tex)) assert.equal(tex.slice(use.from, use.to), use.name)
+  assert.deepEqual(texUses('\\ref{a\n\nb}'), [])
+})
+
+test('renameTex: a label or key wherever it is defined or used, and nothing that only looks like it', () => {
+  const tex = String.raw`\label{sec:a}\cref{sec:a, sec:ab,sec:a} \hyperref[sec:a]{sec:a} \cite{sec:a} % \ref{sec:a}`
+  assert.equal(renameTex(tex, 'label', 'sec:a', 'x'), String.raw`\label{x}\cref{x, sec:ab,x} \hyperref[x]{sec:a} \cite{sec:a} % \ref{x}`)
+  assert.equal(renameTex(tex, 'key', 'sec:a', 'x'), tex.replace('\\cite{sec:a}', '\\cite{x}'))
+  assert.equal(renameTex('@book{k, title={k}}\n@inbook{k2, crossref = {k}}', 'key', 'k', 'n', true), '@book{n, title={k}}\n@inbook{k2, crossref = {n}}')
+  assert.equal(renameTex('\\ref{a}', 'label', 'a', '$&'), '\\ref{$&}')
+})
+
+test('countWords: prose and the text in commands; not math, names, options or comments', () => {
+  assert.equal(countWords(String.raw`The \emph{very well-known} norm $\|x\|$ costs \$5 and \$6, see~\cite[p. 3]{smith} or \hyperref[sec:a]{that part}. % not this
+\begin{equation} a = b \end{equation} Don't stop.`), 14)
+})
+
+test('texNames: the files of the document, what is used, and which named files exist', () => {
+  const names = texNames([
+    scanTex('t/main.tex', '\\graphicspath{{figs/}{img/}}\\input{ch/one}\\ref{a}\\addbibresource{refs}'),
+    scanTex('t/ch/one.tex', '\\label{a}\\cite{k}'),
+    scanTex('slides.tex', '\\label{a}'),
+  ], 't/main.tex', ['t/main.tex', 't/ch/one.tex', 't/figs/Plot.v2.PDF', 'slides.tex'])
+  assert.deepEqual([names.document, names.refs, names.cites, names.graphicsPaths], [['t/main.tex', 't/ch/one.tex'], ['a'], ['k'], ['figs/', 'img/']])
+  const there = (kind: 'input' | 'graphic', name: string) => fileExists({ kind, name }, names)
+  assert.deepEqual([there('input', './ch/one.tex'), there('input', 'ch/two'), there('graphic', 'Plot.v2'), there('graphic', 'plot'), there('graphic', '../../x'), there('graphic', 'example-image'), there('input', 'fig.pgf'), there('graphic', '"Plot.v2".pdf'), there('graphic', 'a.mps')], [true, false, true, false, true, true, true, true, true])
+})
+
+test('tidyBib: one field a line under a free key; anything but an entry is refused', () => {
+  assert.deepEqual(tidyBib(' @article{Smith_2020, title={A, B = C}, volume=3, DOI={10.1/x} }\n', ['Smith_2020']), { key: 'Smith_2020-2', text: '@article{Smith_2020-2,\n  title={A, B = C},\n  volume=3,\n  DOI={10.1/x}\n}\n' })
+  assert.equal(tidyBib('<html>not found</html>', []), null)
 })

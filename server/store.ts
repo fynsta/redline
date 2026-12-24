@@ -116,13 +116,26 @@ export function writeText(rel: string, text: string) {
   fs.writeFileSync(abs(rel), serialize(fromText(text, parse(fs.readFileSync(abs(rel), 'utf8')), attic.get(rel))))
 }
 
-export function tree(dir = ''): string[] {
+/** Computes something from a file once, and again only when the file has changed. */
+export function perFile<T>(compute: (file: string) => T) {
+  const done = new Map<string, { stamp: string; value: T }>()
+  return (file: string) => {
+    const { mtimeMs, size } = fs.statSync(abs(file))
+    const stamp = `${abs(file)} ${mtimeMs} ${size}`
+    let entry = done.get(file)
+    if (entry?.stamp !== stamp) done.set(file, (entry = { stamp, value: compute(file) }))
+    return entry.value
+  }
+}
+
+/** The project's files whose names match, the ones the editor opens unless told otherwise. */
+export function tree(dir = '', names = EDITABLE): string[] {
   const files: string[] = []
   for (const entry of fs.readdirSync(abs(dir || '.'), { withFileTypes: true })) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
     const rel = path.join(dir, entry.name)
-    if (entry.isDirectory()) files.push(...tree(rel))
-    else if (EDITABLE.test(entry.name)) files.push(rel)
+    if (entry.isDirectory()) files.push(...tree(rel, names))
+    else if (names.test(entry.name)) files.push(rel)
   }
   return files.sort()
 }

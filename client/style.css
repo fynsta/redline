@@ -82,6 +82,8 @@ textarea::placeholder, input::placeholder { color: #9ca3af; }
 .rl-tree .rl-navtabs button::before { display: none; }
 .rl-tree .rl-navtabs button[aria-selected="true"] { background: var(--bg); color: inherit; font-weight: 600; }
 .rl-tree .rl-outline button { white-space: normal; line-height: 1.35; }
+.rl-tree .rl-outline small { margin-left: auto; padding-left: 8px; color: #9ca3af; font-weight: 400; font-variant-numeric: tabular-nums; }
+.rl-cm .cm-lintRange.rl-unused { opacity: .5; background-image: none; }
 .rl-tree .rl-outline button::before { display: none; }
 .rl-tree .rl-outline button.here { color: var(--accent); }
 .rl-find { width: 100%; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; background: var(--bg); }

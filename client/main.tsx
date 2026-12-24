@@ -252,7 +252,7 @@ function App() {
   const [thisFile, setThisFile] = useStored('rl-this-file', false)
   /** what the left pane lists: the files, or the LaTeX document's headings */
   const [navView, setNavView] = useStored<'files' | 'outline'>('rl-nav', 'files')
-  const [outline, setOutline] = useState<{ file: string; line: number; level: number; title: string }[]>([])
+  const [outline, setOutline] = useState<{ file: string; line: number; level: number; title: string; words: number }[]>([])
   const refreshOutline = () => api('GET', '/api/tex/outline').then(setOutline, () => {})
   const [busy, setBusy] = useState('')
   const [offline, setOffline] = useState(false)
@@ -375,6 +375,25 @@ function App() {
       toPdf: (line) => showInPdf(line),
       comment: async (text, on) => !!(await startThread({ quote: on.text, pos: on.from, text })),
       open: (path, line) => act(() => openFile(path, (e) => e.revealLine(line))),
+      rename: (kind, name) => {
+        const to = prompt(`Rename ${name} in every file to`, name)?.trim()
+        if (!to || to === name) return
+        act(async () => {
+          const { files } = await api('POST', '/api/tex/rename', { kind, from: name, to })
+          await reload(current.current)
+          say(`Renamed ${name} to ${to} in ${files} file${files === 1 ? '' : 's'}`)
+        })
+      },
+      image: (image) =>
+        act(async () => {
+          const url = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => resolve(reader.result as string)
+            reader.onerror = () => reject(reader.error)
+            reader.readAsDataURL(image)
+          })
+          return (await api('POST', '/api/tex/image', { name: image.name, data: url.slice(url.indexOf(',') + 1) })).path as string
+        }),
       run: (index) => {
         if (!isNotebook(current.current)) return false
         runCells([index])
@@ -411,6 +430,7 @@ function App() {
       })
       events.addEventListener('open', () => {
         setOffline(false)
+        editor.current!.recheck()
         // a restarted server has forgotten which chapter is in view; this also saves what could not be saved without it
         if (current.current) api('POST', '/api/focus', { file: current.current }).catch(() => {})
       })
@@ -422,6 +442,7 @@ function App() {
         gitTimer = window.setTimeout(refreshGit, 500)
         api('GET', '/api/tree').then(setFiles)
         refreshOutline()
+        editor.current!.recheck()
         reload(path)
         if (path === current.current) setDiskVersion((v) => v + 1)
       })
@@ -484,6 +505,8 @@ function App() {
 
   const buildVersion = server.build.version
   const shownChapter = useRef<string | null | undefined>(undefined)
+  // the last PDF stays in the pane after a build that made none
+  const [pdfLoaded, setPdfLoaded] = useState(false)
   useEffect(() => {
     if (!server.build.hasPdf) return
     // a PDF with other pages than the last one: scroll it to where the cursor is
@@ -491,6 +514,7 @@ function App() {
     shownChapter.current = server.build.chapter
     pdf.current!.load(`/api/pdf?v=${buildVersion}`).then(
       () => {
+        setPdfLoaded(true)
         if (otherPages && editor.current) showInPdf(editor.current.cursorLine(), true)
         // a search that is open finds again in the new PDF
         setPdfFind((find) => { if (find?.query) searchPdf(find.query); return find })
@@ -538,6 +562,16 @@ function App() {
   const matches = filter ? files.filter((path) => path.toLowerCase().includes(filter.toLowerCase())) : []
   const refreshTree = () => api('GET', '/api/tree').then((tree: string[]) => (setFiles(tree), tree))
   const copy = (text: string) => navigator.clipboard.writeText(text).then(() => say(`Copied ${text}`), () => say('Could not copy', true))
+  const addCitation = () => {
+    const doi = prompt('DOI or its link (looked up at doi.org)')?.trim()
+    if (!doi) return
+    act(async () => {
+      const { key, file: bib, added } = await api('POST', '/api/tex/cite', { doi, file })
+      say(added ? `Added ${key} to ${bib}` : `${bib} already has it as ${key}`)
+      if (current.current !== bib) editor.current!.cite(key)
+      else await reload(bib)
+    })
+  }
   const newFile = (dir: string) => {
     const path = prompt('New file (.tex, .md, .ipynb, .bib, .txt …)', dir)?.trim()
     if (!path || path === dir) return
@@ -711,7 +745,8 @@ function App() {
                 // the PDF follows: a heading not in the chapter-only PDF stays quiet
                 onClick={() => act(() => openFile(heading.file, (e) => { e.revealLine(heading.line); showInPdf(heading.line, true) }))}
               >
-                {heading.title}
+                <span>{heading.title}</span>
+                <small title="Words, without math, tables and commands">{heading.words.toLocaleString()}</small>
               </button>
             ))}
           </div>
@@ -748,6 +783,7 @@ function App() {
               <button title="End the kernel and forget its variables; the next run starts a fresh one" onClick={() => act(() => api('POST', '/api/notebook/stop', { file, restart: true }))}>Restart kernel</button>
             </>
           )}
+          {/\.(tex|bib)$/i.test(file) && <button title="Look a DOI up at doi.org, add its entry to the .bib file and cite it here" onClick={addCitation}>Add citation</button>}
           {showPdf && server.build.canChapter && (
             <button
               onClick={() => act(() => api('PUT', '/api/settings', { chapterOnly: !server.settings.chapterOnly }))}
@@ -761,7 +797,7 @@ function App() {
       </main>
 
       <section class="rl-preview" hidden={!previewShown}>
-        {showPdf && server.build.hasPdf && (
+        {showPdf && pdfLoaded && (
           <div class="rl-pdftools">
             {pdfFind && (
               <>
@@ -798,7 +834,7 @@ function App() {
           // sandboxed: scripts in a previewed file do not run (allow-same-origin only lets it load the math's stylesheet and fonts); as a document of its own it has to be told the scheme
           <iframe sandbox="allow-same-origin" srcdoc={`<style>:root{color-scheme:${scheme}}body{font:16px/1.65 Georgia,serif;max-width:42em;margin:2em auto;padding:0 1.5em;color:light-dark(#000323,#eef1fb);background:light-dark(#fff,#000323)}${PROSE}</style><link rel="stylesheet" href="/katex.min.css">${rendered(doc)}`} />
         )}
-        {showPdf && !server.build.hasPdf && <p class="rl-empty">{server.build.status === 'failed' ? 'The PDF did not build. Open the errors in the top bar.' : 'Building the PDF…'}</p>}
+        {showPdf && !server.build.hasPdf && !pdfLoaded && <p class="rl-empty">{server.build.status === 'failed' ? 'The PDF did not build. Open the errors in the top bar.' : 'Building the PDF…'}</p>}
       </section>
 
       <aside class="rl-threads" hidden={layout.hideThreads}>

@@ -221,8 +221,89 @@ export function braced(text: string, at: number): string | null {
   return null
 }
 
-/** LaTeX without its comments; the lines stay where they were. */
-const uncomment = (tex: string) => tex.replace(/(^|[^\\])%.*$/gm, '$1')
+/** LaTeX with its comments blanked out: every other character stays where it was. */
+export const uncomment = (tex: string) => tex.replace(/(?<!\\)%.*$/gm, (comment) => ' '.repeat(comment.length))
+
+/** Commands whose argument names a \label: \ref, \eqref, \cref, \autoref…, but not \href. */
+export const isRef = (command: string) => /ref$/i.test(command) && !/^(hyper|h)ref$/.test(command)
+/** Commands whose argument names .bib keys: \cite, \citep, \parencite, \nocite…, but not \citestyle and the like. */
+export const isCite = (command: string) => /cite/i.test(command) && !/style|command|setup|reset/i.test(command)
+/** Commands whose argument names a file. */
+export const isFile = (command: string) => /^(input|include|includegraphics)$/.test(command)
+
+export type TexUse = { kind: 'label' | 'ref' | 'cite' | 'input' | 'graphic'; name: string; from: number; to: number }
+
+/** Every place LaTeX defines a label or names a label, a .bib key or a file, with where the name is. No argument crosses a blank line. */
+export function texUses(tex: string): TexUse[] {
+  const uses: TexUse[] = []
+  for (const m of tex.matchAll(/\\([A-Za-z]+)\*?(?=[[{(])/g)) {
+    const command = m[1]
+    // \hyperref[label]{text}, \crefrange{a}{b} and \cites{a}{b} take their names elsewhere than in one pair of braces
+    const range = /^c(page)?refrange$/i.test(command)
+    const kind = command === 'label' ? 'label' : isRef(command) || range || command === 'hyperref' ? 'ref' : isCite(command) ? 'cite' : command === 'includegraphics' ? 'graphic' : isFile(command) ? 'input' : null
+    if (!kind) continue
+    let left = range ? 2 : /cites$/i.test(command) ? Infinity : 1
+    const group = /\[((?:(?!\n\s*\n)[^\]])*)\]|\{((?:(?!\n\s*\n)[^{}])*)\}|\([^)\n]*\)/y
+    group.lastIndex = m.index + m[0].length
+    for (let g = group.exec(tex); g && left > 0; g = group.exec(tex)) {
+      const names = command === 'hyperref' ? g[1] : g[2]
+      if (names === undefined) {
+        // \hyperref{...} is another command's form of it, without a label
+        if (command === 'hyperref') break
+        continue
+      }
+      left--
+      let from = g.index + 1
+      // a file name may have a comma in it, a label or key may not
+      for (const part of kind === 'ref' || kind === 'cite' ? names.split(',') : [names]) {
+        const name = part.trim()
+        // #1 and \name: the argument of a macro being defined, not a name
+        const start = from + part.indexOf(name)
+        if (name && !/[#\\]/.test(name)) uses.push({ kind, name, from: start, to: start + name.length })
+        from += part.length + 1
+      }
+    }
+  }
+  return uses
+}
+
+/** The name a match ends with, its first group, and where that is. */
+const nameAtEnd = (m: RegExpExecArray) => ({ name: m[1], from: m.index + m[0].length - m[1].length, to: m.index + m[0].length })
+/** The keys a .bib file defines, with where each is and where its entry starts. */
+export const bibKeys = (bib: string) =>
+  [...bib.matchAll(/@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)(?=\s*,)/gi)].map((m) => ({ ...nameAtEnd(m), at: m.index }))
+
+/** `text` with a label or .bib key renamed wherever it is defined or used, comments included. */
+export function renameTex(text: string, kind: 'label' | 'key', from: string, to: string, bib = false) {
+  if (bib && kind === 'label') return text
+  const places = bib
+    ? [...bibKeys(text), ...[...text.matchAll(/\b(?:crossref|xref)\s*=\s*[{"]\s*([^}",\s]+)/gi)].map(nameAtEnd)]
+    : texUses(text).filter((use) => (kind === 'key' ? use.kind === 'cite' : use.kind === 'label' || use.kind === 'ref'))
+  return places.filter((place) => place.name === from).sort((a, b) => b.from - a.from)
+    .reduce((renamed, place) => renamed.slice(0, place.from) + to + renamed.slice(place.to), text)
+}
+
+const NOT_PROSE = String.raw`equation|align|gather|multline|eqnarray|displaymath|math|tikzpicture|lstlisting|verbatim|tabular`
+/** How many words of prose LaTeX has: math, code, tables, commands and arguments that are names do not count. */
+export const countWords = (tex: string) =>
+  uncomment(tex)
+    .replace(new RegExp(String.raw`\\begin\{(${NOT_PROSE})(\*?)\}[\s\S]*?\\end\{\1\2\}`, 'g'), ' ')
+    .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?:\\.|[^$\\])*\$/g, ' ')
+    .replace(/\\(?!hyperref)(?:label|\w*ref|\w*cite\w*|begin|end|input|include|includegraphics|bibliography\w*|url|href|[vh]space|usepackage)\*?(?:\[[^\]]*\])*\{[^{}]*\}/g, ' ')
+    .replace(/\\[A-Za-z@]+\*?(?:\[[^\]]*\])*/g, ' ')
+    .match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0
+
+/** The project path of a file LaTeX names: it looks from `folder`, '' or ending in '/', where it runs. */
+export function texPath(folder: string, name: string) {
+  let path = (folder + name.trim()).replace(/(^|\/)(?:\.\/)+/g, '$1')
+  // a path out of a folder and back, chapters/../x, as the project lists it
+  while (/[^/.][^/]*\/\.\.\//.test(path)) path = path.replace(/[^/.][^/]*\/\.\.\//, '')
+  return path
+}
+/** The folder LaTeX runs in: the root file's. */
+export const folderOf = (file: string) => file.slice(0, file.lastIndexOf('/') + 1)
+/** The project path of the .tex file an \input or \include names, with or without its extension. */
+export const inputPath = (root: string | null, name: string) => texPath(folderOf(root ?? ''), name.trim().replace(/\.tex$/, '') + '.tex')
 /** Turns an offset into a line number, counted from 1. */
 function lineOf(text: string) {
   const starts = [0]
@@ -246,73 +327,137 @@ function bibField(entry: string, name: string) {
   return (value ?? '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim()
 }
 
+/** What one .tex or .bib file adds to what the editor knows about a LaTeX project. */
+export function scanTex(file: string, text: string) {
+  const labels: { name: string; file: string; line: number; context: string }[] = []
+  const keys: { name: string; file: string; line: number; info: string }[] = []
+  const commands: string[] = []
+  const envs: string[] = []
+  const macros: Record<string, string> = {}
+  const dois: { doi: string; key: string }[] = []
+  const line = lineOf(text)
+  if (file.endsWith('.bib')) {
+    for (const { name, at } of bibKeys(text)) {
+      const next = text.indexOf('\n@', at)
+      const entry = text.slice(at, next < 0 ? undefined : next)
+      const [author, year, title, doi] = ['author', 'year', 'title', 'doi'].map((field) => bibField(entry, field))
+      if (doi) dois.push({ doi: doi.replace(/^.*?(?=10\.)/, ''), key: name })
+      keys.push({ name, file, line: line(at), info: author || title ? `${author}${year ? ` (${year})` : ''}. ${title}` : '' })
+    }
+    return { file, labels, keys, commands, envs, macros, uses: [], graphicsPaths: [], bibs: [], dois }
+  }
+  const tex = uncomment(text)
+  const lines = text.split('\n')
+  const uses = texUses(tex)
+  for (const use of uses) {
+    if (use.kind !== 'label') continue
+    const at = line(use.from)
+    labels.push({ name: use.name, file, line: at, context: lines[at - 1].trim() })
+  }
+  for (const m of tex.matchAll(/\\((?:re)?newcommand\*?|providecommand\*?|DeclareMathOperator\*?|def)\s*(\{\s*)?\\([A-Za-z]+)\s*\}?\s*(\[\d\])?(\[[^\]]*\])?\s*/g)) {
+    commands.push(m[3])
+    // a body only where it follows the name: \def\x#1{...} has none the preview could use
+    const body = braced(tex, m.index + m[0].length)
+    if (body != null) macros['\\' + m[3]] = m[1].startsWith('DeclareMathOperator') ? `\\operatorname{${body}}` : body
+  }
+  for (const m of tex.matchAll(/\\(?:newenvironment|newtheorem)\*?\{([^}]+)\}/g)) envs.push(m[1].trim())
+  const graphicsPaths = [...tex.matchAll(/\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)/g)].flatMap((m) => [...m[1].matchAll(/\{([^{}]*)\}/g)].map((path) => path[1].trim()))
+  const bibs = [...tex.matchAll(/\\(?:bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]+)\}/g)].flatMap((m) => m[1].split(',').map((name) => name.trim().replace(/\.bib$/, '') + '.bib'))
+  return { file, labels, keys, commands, envs, macros, uses, graphicsPaths, bibs, dois }
+}
+
 export type TexNames = ReturnType<typeof texNames>
 
 /**
- * What the editor knows about a LaTeX project: where each \label and .bib key is, the commands and environments
- * it defines, and the macros among those that the math preview can expand.
+ * What the editor knows about a LaTeX project: where each \label and .bib key is and which are used, the commands and
+ * environments it defines, the macros among those that the math preview can expand, and the files \input can name.
+ * `files`: every .tex file and image of the project.
  */
-export function texNames(files: { file: string; text: string }[]) {
-  const labels: { name: string; file: string; line: number; context: string }[] = []
-  const keys: { name: string; file: string; line: number; info: string }[] = []
-  const commands = new Set<string>()
-  const envs = new Set<string>()
-  const macros: Record<string, string> = {}
-  for (const { file, text } of files) {
-    const line = lineOf(text)
-    if (file.endsWith('.bib')) {
-      for (const m of text.matchAll(/@(?!comment|string|preamble)\w+\s*\{\s*([^,\s]+)\s*,/gi)) {
-        const next = text.indexOf('\n@', m.index)
-        const entry = text.slice(m.index, next < 0 ? undefined : next)
-        const [author, year, title] = ['author', 'year', 'title'].map((field) => bibField(entry, field))
-        keys.push({ name: m[1], file, line: line(m.index), info: author || title ? `${author}${year ? ` (${year})` : ''}. ${title}` : '' })
-      }
-      continue
-    }
-    const tex = uncomment(text)
-    const lines = text.split('\n')
-    for (const m of tex.matchAll(/\\label\{([^}]+)\}/g)) {
-      const at = line(m.index)
-      labels.push({ name: m[1].trim(), file, line: at, context: lines[at - 1].trim() })
-    }
-    for (const m of tex.matchAll(/\\((?:re)?newcommand\*?|providecommand\*?|DeclareMathOperator\*?|def)\s*(\{\s*)?\\([A-Za-z]+)\s*\}?\s*(\[\d\])?(\[[^\]]*\])?\s*/g)) {
-      commands.add(m[3])
-      // a body only where it follows the name: \def\x#1{...} has none the preview could use
-      const body = braced(tex, m.index + m[0].length)
-      if (body != null) macros['\\' + m[3]] = m[1].startsWith('DeclareMathOperator') ? `\\operatorname{${body}}` : body
-    }
-    for (const m of tex.matchAll(/\\(?:newenvironment|newtheorem)\*?\{([^}]+)\}/g)) envs.add(m[1].trim())
+export function texNames(scans: ReturnType<typeof scanTex>[], root: string | null = null, files: string[] = []) {
+  const unique = (names: string[]) => [...new Set(names)]
+  const used = (kind: string) => unique(scans.flatMap((scan) => scan.uses.filter((use) => use.kind === kind).map((use) => use.name)))
+  // the files the root reads: a label twice is a mistake only within one document
+  const document: string[] = []
+  const byFile = new Map(scans.map((scan) => [scan.file, scan]))
+  const walk = (file: string) => {
+    const scan = byFile.get(file)
+    if (!scan || document.includes(file)) return
+    document.push(file)
+    for (const use of scan.uses) if (use.kind === 'input') walk(inputPath(root, use.name))
   }
-  return { labels, keys, commands: [...commands], envs: [...envs], macros }
+  if (root) walk(root)
+  return {
+    labels: scans.flatMap((scan) => scan.labels),
+    keys: scans.flatMap((scan) => scan.keys),
+    refs: used('ref'),
+    cites: used('cite'),
+    commands: unique(scans.flatMap((scan) => scan.commands)),
+    envs: unique(scans.flatMap((scan) => scan.envs)),
+    macros: Object.assign({}, ...scans.map((scan) => scan.macros)) as Record<string, string>,
+    graphicsPaths: unique(scans.flatMap((scan) => scan.graphicsPaths)),
+    root,
+    document,
+    files,
+  }
+}
+
+/** Whether a file that \input, \include or \includegraphics names is there; true too where the project cannot tell. */
+export function fileExists(use: Pick<TexUse, 'kind' | 'name'>, names: Pick<TexNames, 'root' | 'files' | 'graphicsPaths'>) {
+  const folder = folderOf(names.root ?? '')
+  // quotes let a name have spaces
+  const name = use.name.replaceAll('"', '')
+  // outside the project, or an extension the project's list leaves out; example-image comes with TeX
+  if (!names.root || /^(\/|~)|^example-(image|grid)|\.(mps|ps|jp2|jbig2|jb2)$/.test(name) || texPath(folder, name).startsWith('../')) return true
+  if (use.kind === 'input') return /\.(?!tex$)\w+$/.test(name) || names.files.includes(inputPath(names.root, name))
+  const files = new Set(names.files.map((file) => file.toLowerCase()))
+  return ['', ...names.graphicsPaths].some((path) => ['', '.pdf', '.png', '.jpg', '.jpeg', '.eps'].some((extension) => files.has(texPath(folder, path + name + extension).toLowerCase())))
+}
+
+/** The .bib entry a DOI's registry sent, one field a line, under a key that is not in `taken`; null when it is no entry. */
+export function tidyBib(entry: string, taken: string[]) {
+  const m = /^\s*@(\w+)\s*\{\s*([^,\s]+)\s*,([\s\S]*)\}\s*$/.exec(entry)
+  if (!m) return null
+  const base = m[2].replace(/[^\w:.-]/g, '') || 'entry'
+  let key = base
+  for (let n = 2; taken.includes(key); n++) key = `${base}-${n}`
+  const fields = m[3].trim().replace(/,\s*(?=\w+\s*=\s*(?:[{"]|\w+\s*(?:,|$)))/g, ',\n  ').replace(/,$/, '')
+  return { key, text: `@${m[1]}{${key},\n  ${fields}\n}\n` }
 }
 
 const LEVELS: Record<string, number> = { part: 0, chapter: 1, section: 2, subsection: 3, subsubsection: 4 }
 
-/** The headings of a LaTeX document in reading order: those of a file it \input's or \include's sit where it is read. */
+/**
+ * The headings of a LaTeX document in reading order: those of a file it \input's or \include's sit where it is read.
+ * `words`: how many follow each, those under its subheadings included.
+ */
 export function texOutline(root: string, read: (file: string) => string | null) {
-  const headings: { file: string; line: number; level: number; title: string }[] = []
+  const headings: { file: string; line: number; level: number; title: string; words: number }[] = []
   const seen = new Set<string>()
-  // LaTeX looks for an \input file from the folder it runs in: the root's
-  const folder = root.includes('/') ? root.slice(0, root.lastIndexOf('/') + 1) : ''
+  /** Counts text to the heading it is under; none before the first one. */
+  const count = (text: string) => { if (headings.length) headings.at(-1)!.words += countWords(text) }
   const walk = (file: string) => {
     const text = seen.has(file) ? null : read(file)
     if (text == null) return
     seen.add(file)
     const tex = uncomment(text)
     const line = lineOf(tex)
+    let counted = 0
     for (const m of tex.matchAll(/\\(part|chapter|section|subsection|subsubsection)\*?\s*(?:\[[^\]]*\])?\s*(?=\{)|\\(?:input|include)\s*\{([^}]+)\}/g)) {
-      if (m[2]) {
-        let next = (folder + m[2].trim().replace(/\.tex$/, '') + '.tex').replace(/(^|\/)\.\//g, '$1')
-        // a path out of a folder and back, chapters/../x, as the project lists it
-        while (/[^/.][^/]*\/\.\.\//.test(next)) next = next.replace(/[^/.][^/]*\/\.\.\//, '')
-        walk(next)
-      } else {
-        const title = braced(tex, m.index + m[0].length)
-        if (title != null) headings.push({ file, line: line(m.index), level: LEVELS[m[1]], title: title.replace(/\s+/g, ' ').trim() })
+      count(tex.slice(counted, m.index))
+      counted = m.index + m[0].length
+      if (m[2]) walk(inputPath(root, m[2]))
+      else {
+        const title = braced(tex, counted)
+        if (title != null) headings.push({ file, line: line(m.index), level: LEVELS[m[1]], title: title.replace(/\s+/g, ' ').trim(), words: 0 })
       }
     }
+    count(tex.slice(counted))
   }
   walk(root)
+  const own = headings.map((heading) => heading.words)
+  headings.forEach((heading, index) => {
+    for (let i = index + 1; i < headings.length && headings[i].level > heading.level; i++) heading.words += own[i]
+  })
   return headings
 }
 

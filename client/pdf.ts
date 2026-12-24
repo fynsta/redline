@@ -22,39 +22,47 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
   /** each page's text, with where each of its text items starts in it; read once per PDF on the first search */
   let pageTexts: Promise<{ text: string; items: { at: number; str: string; x: number; y: number; w: number; h: number }[] }[]> | undefined
 
-  /** Fits the pages to the pane's width. A hidden pane has none: it is fitted when it shows. */
+  /** Counts the layouts: one that a later one has overtaken leaves the pages alone. */
+  let layouts = 0
+
+  /** Draws a page into its holder; resolves once it can be seen. */
+  async function draw(shown: pdfjs.PDFDocumentProxy, holder: HTMLElement, at: number) {
+    holder.dataset.drawn = ''
+    const page = await shown.getPage(Number(holder.dataset.page))
+    const viewport = page.getViewport({ scale: at * devicePixelRatio })
+    const canvas = document.createElement('canvas')
+    canvas.width = viewport.width
+    canvas.height = viewport.height
+    holder.append(canvas)
+    addLinks(holder, page, at)
+    await page.render({ canvas, viewport }).promise
+  }
+
+  /**
+   * Fits the pages to the pane's width. A hidden pane has none: it is fitted when it shows.
+   * The old pages stay until the new ones in view are drawn, so a build does not flash white.
+   */
   async function layout() {
     if (!pdf || !container.clientWidth) return
     const shown = pdf
+    const run = ++layouts
     const first = await shown.getPage(1)
+    if (run !== layouts) return
     width = container.clientWidth
-    // the same place in the document, whether the pages grew or the PDF is a new one
-    const scrollTop = container.scrollTop / scale
-    scale = ((width - 24) / first.getViewport({ scale: 1 }).width) * zoom
+    const next = ((width - 24) / first.getViewport({ scale: 1 }).width) * zoom
+    // shortcut: every page gets the first page's size until drawn, fine for one paper format
+    const viewport = first.getViewport({ scale: next })
     const pages: HTMLElement[] = []
-    observer?.disconnect()
-    observer = new IntersectionObserver(
+    const watcher = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           const holder = entry.target as HTMLElement
-          if (!entry.isIntersecting || holder.querySelector('canvas')) continue
-          const number = Number(holder.dataset.page)
-          shown.getPage(number).then((page) => {
-            const viewport = page.getViewport({ scale: scale * devicePixelRatio })
-            const canvas = document.createElement('canvas')
-            canvas.width = viewport.width
-            canvas.height = viewport.height
-            holder.append(canvas)
-            page.render({ canvas, viewport })
-            addLinks(holder, page)
-          })
+          if (entry.isIntersecting && !('drawn' in holder.dataset)) draw(shown, holder, next)
         }
       },
       { root: container, rootMargin: '600px' },
     )
     for (let number = 1; number <= shown.numPages; number++) {
-      // shortcut: every page gets the first page's size until drawn, fine for one paper format
-      const viewport = first.getViewport({ scale })
       const holder = document.createElement('div')
       holder.className = 'rl-page'
       holder.dataset.page = String(number)
@@ -65,16 +73,28 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
         onClick(number, (event.clientX - box.left) / scale, (event.clientY - box.top) / scale)
       }
       pages.push(holder)
-      observer.observe(holder)
     }
+    // the same place in the document, whether the pages grew or the PDF is a new one
+    const top = (container.scrollTop / scale) * next
+    const pitch = viewport.height + 14
+    const inView = pages.filter((_, index) => (index + 1) * pitch > top && index * pitch < top + container.clientHeight)
+    const drawn = Promise.allSettled(inView.map((holder) => draw(shown, holder, next)))
+    // a browser tab in the background draws nothing: waiting would leave the old PDF there until it is looked at
+    if (!document.hidden) await drawn
+    if (run !== layouts) return
+    const scrollTop = container.scrollTop / scale
+    observer?.disconnect()
+    observer = watcher
+    scale = next
     container.replaceChildren(...pages)
     container.scrollTop = scrollTop * scale
+    for (const holder of pages) watcher.observe(holder)
     drawHits()
   }
 
   /** Puts the page's link annotations over it: web links open in a tab, links into the document scroll there. */
-  async function addLinks(holder: HTMLElement, page: pdfjs.PDFPageProxy) {
-    const viewport = page.getViewport({ scale })
+  async function addLinks(holder: HTMLElement, page: pdfjs.PDFPageProxy, at: number) {
+    const viewport = page.getViewport({ scale: at })
     for (const note of await page.getAnnotations()) {
       if (note.subtype !== 'Link' || (!note.url && !note.dest)) continue
       const [x1, y1, x2, y2] = note.rect

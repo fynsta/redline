@@ -9,7 +9,7 @@ import * as latex from './latex.ts'
 import * as git from './git.ts'
 import * as kernel from './kernel.ts'
 import { isNotebook, parse, serialize } from './notebook.ts'
-import { texNames, texOutline } from './text.ts'
+import * as texproject from './texproject.ts'
 
 const DIST = path.join(import.meta.dirname, '..', 'dist')
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.map': 'application/json', '.woff2': 'font/woff2' }
@@ -71,12 +71,11 @@ const routes: Record<string, Handler> = {
   },
 
   'GET /api/tex-root': () => ({ root: latex.texRoot() }),
-  'GET /api/tex/names': () => texNames(tree().filter((file) => /\.(tex|sty|cls|bib)$/i.test(file)).map((file) => ({ file, text: readText(file) }))),
-  'GET /api/tex/outline': () => {
-    const root = latex.texRoot()
-    const files = new Set(tree())
-    return root ? texOutline(root, (file) => (files.has(file) ? readText(file) : null)) : []
-  },
+  'GET /api/tex/names': () => texproject.names(),
+  'GET /api/tex/outline': () => texproject.outline(),
+  'POST /api/tex/rename': ({ kind, from, to }) => texproject.rename(kind, from, to),
+  'POST /api/tex/image': ({ name, data }) => texproject.addImage(name, data),
+  'POST /api/tex/cite': ({ doi, file }) => texproject.addCitation(doi, file),
   'POST /api/focus': ({ file }) => latex.setFocus(file),
   'POST /api/build': () => latex.scheduleBuild(),
   'POST /api/pdf-to-source': ({ page, x, y }) => latex.pdfToSource(page, x, y),
@@ -175,7 +174,7 @@ export async function start(folder: string, port: number, open: boolean) {
   const SOURCES = /\.(tex|bib|sty|cls|md|markdown|txt|ipynb|pdf|png|jpe?g|eps)$/i
   fs.watch(root, { recursive: true }, (_, name) => {
     if (!name || name.split(path.sep).some((part) => part.startsWith('.')) || !SOURCES.test(name)) return
-    if (EDITABLE.test(name)) send('file', { path: name })
+    send('file', { path: name })
     if (!/\.(md|markdown|txt|ipynb)$/i.test(name)) latex.scheduleBuild()
   })
   latex.scheduleBuild()

@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { project, state, build, changed, tree, abs } from './store.ts'
+import { project, state, build, changed, tree, abs, perFile } from './store.ts'
 import { includeArgs, warningsIn } from './text.ts'
 
 const BUILD_TIMEOUT_MS = 5 * 60 * 1000
@@ -22,10 +22,11 @@ export const buildDir = () => path.join(os.homedir(), '.redline', 'build', creat
 /** Folder of the build the preview shows; the whole document's until a build says otherwise. */
 let shownDir = ''
 
+const isRoot = perFile((file) => /^[^%\n]*\\documentclass/m.test(fs.readFileSync(abs(file), 'utf8')))
 /** The .tex file with \documentclass: the setting, else thesis.tex or main.tex, else the first found. */
 export function texRoot(): string | null {
   if (state.settings.texRoot) return state.settings.texRoot
-  const roots = tree().filter((file) => file.endsWith('.tex') && /^[^%\n]*\\documentclass/m.test(fs.readFileSync(abs(file), 'utf8')))
+  const roots = tree().filter((file) => file.endsWith('.tex') && isRoot(file))
   return roots.find((file) => /(^|\/)(thesis|main)\.tex$/.test(file)) ?? roots[0] ?? null
 }
 
