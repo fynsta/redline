@@ -43,6 +43,19 @@ export type Act =<T>(work: () => Promise<T>) => Promise<T | undefined>
 
 export type Command = { name: string; keys?: string; run: () => void }
 
+/** The commands only the Mac app around the page can carry out, since it has the window and opens the folders; none in a browser. */
+export function appCommands(): Command[] {
+  const app = (globalThis as any).webkit?.messageHandlers?.redline
+  if (!app) return []
+  // the other folders the app has opened, which it sets before the page loads
+  const recent: string[] = (globalThis as any).redlineRecent ?? []
+  return [
+    { name: 'Open folder…', keys: '⌘O', run: () => app.postMessage({ do: 'open' }) },
+    ...recent.map((folder) => ({ name: `Open recent: ${folder}`, run: () => app.postMessage({ do: 'open', folder }) })),
+    { name: 'Enter or leave full screen', keys: '⌃⌘F', run: () => app.postMessage({ do: 'fullscreen' }) },
+  ]
+}
+
 /** The commands `query` finds: each of its words starts a word of the name, or is somewhere in it; the better matches first, else in the order given. */
 export function matching(commands: Command[], query: string) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)

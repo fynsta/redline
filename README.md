@@ -16,7 +16,7 @@ A local editor for writing Markdown, LaTeX and Jupyter notebooks with Claude. Co
 
 ![The Land dialog with an AI-drafted commit message](docs/images/land.png)
 
-**Commands.** ⌘K (Ctrl+K) opens a menu of everything Redline can do, with the shortcuts.
+**Commands.** ⌘K or ⌘P (Ctrl+K, Ctrl+P) opens a menu of everything Redline can do, with the shortcuts, and of the project's files.
 
 **Handing in.** *Check before handing in* lists undefined references, missing files, unmentioned figures, thin .bib entries, leftover to-dos, overfull lines and slips in the wording. *Export for arXiv or a journal* makes a zip of only the files the document uses, its .tex files without comments. *PDF of what changed since a commit* marks additions and deletions.
 

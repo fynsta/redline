@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { createEditor, type Mark } from './editor.ts'
 import { createPdfPane } from './pdf.ts'
 import { locate, commonEnds, diffWords } from '../server/text.ts'
-import { api, download, listDir, setFlush, type Act, type Command } from './api.ts'
+import { api, appCommands, download, listDir, setFlush, type Act, type Command } from './api.ts'
 import { Modal, type ModalState, type Say } from './modals.tsx'
 import { Palette } from './palette.tsx'
 import { ThreadCard } from './thread.tsx'
@@ -435,8 +435,7 @@ function App() {
       const key = event.altKey ? event.code : event.key.toLowerCase()
       const ask = document.querySelector<HTMLTextAreaElement>('.rl-ask textarea')
       if (key === 'KeyM' && ask) ask.focus()
-      else if (key === 'k') setPalette((shown) => !shown)
-      else if (key === 'p') { setNavView('files'); reach('hideTree', finder) }
+      else if (key === 'k' || key === 'p') setPalette((shown) => !shown)
       else if (key === 'b') togglePane('hideTree')
       // in the PDF pane Cmd+F searches the PDF; in the editor CodeMirror has it
       else if (key === 'f' && (document.activeElement as HTMLElement | null)?.closest('.rl-preview')) openPdfFind()
@@ -751,13 +750,18 @@ function App() {
     // the heading the cursor is under
     const heading = outline.findLast((heading) => heading.file === file && heading.line <= (editor.current?.cursorLine() ?? 0))
     return [
-      { name: 'Go to file…', keys: mod('P'), run: () => { setNavView('files'); reach('hideTree', finder) } },
+      { name: 'Go to file…', run: () => { setNavView('files'); reach('hideTree', finder) } },
       ...when(file, { name: 'Search in this file', keys: mod('F'), run: inText('find', '') }),
       { name: 'Search and replace in every file…', keys: shift('F'), run: () => setModal({ kind: 'replace' }) },
+      ...appCommands(),
       { name: 'New file…', run: () => newFile('') },
       ...when(file,
         { name: 'Rename this file…', run: () => rename(file) },
-        { name: MAC ? 'Reveal this file in Finder' : 'Show this file in its folder', run: () => act(() => api('POST', '/api/reveal', { path: file })) }),
+        { name: 'Move this file to the Trash…', run: () => trash(file) },
+        { name: MAC ? 'Reveal this file in Finder' : 'Show this file in its folder', run: () => act(() => api('POST', '/api/reveal', { path: file })) },
+        { name: 'Open this file in its default app', run: () => act(() => api('POST', '/api/open-external', { path: file })) },
+        { name: 'Copy the path of this file', run: () => copy(`${root.current}/${file}`) },
+        { name: 'Copy the relative path of this file', run: () => copy(file) }),
       ...when(texText,
         { name: 'Align the columns of this table', keys: shift('A'), run: inText('align', 'The cursor is not in a table or an aligned formula') },
         { name: 'Turn the selected CSV into a table', run: inText('table', 'Select lines with the same number of cells first, separated by tabs, commas or semicolons') },
@@ -792,6 +796,8 @@ function App() {
       { name: layout.hideThreads ? 'Show the threads' : 'Hide the threads', run: () => togglePane('hideThreads') },
       ...(['light dark', 'light', 'dark'] as const).filter((other) => other !== scheme).map((other) => ({ name: `Theme: ${{ 'light dark': 'match the system', light: 'light', dark: 'dark' }[other]}`, run: () => setScheme(other) })),
       { name: 'Settings…', run: () => setModal({ kind: 'settings' }) },
+      // every file under its path, so that typing a name opens it
+      ...files.map((path) => ({ name: path, run: () => { act(() => openFile(path)) } })),
     ]
   }
 
@@ -801,7 +807,7 @@ function App() {
         <h1>Redline</h1>
         <span class="rl-project">{server.project.name}</span>
         <button class="rl-iconbtn" aria-label="Review recent changes" title="Review recent changes" onClick={() => setModal({ kind: 'review', file })} disabled={!file || !server.project.git}><Icon name="review" /></button>
-        <button class="rl-iconbtn" aria-label="Commands" title={`Commands (${MAC ? '⌘' : 'Ctrl+'}K)`} onClick={() => setPalette(true)}><Icon name="commands" /></button>
+        <button class="rl-iconbtn" aria-label="Commands" title={`Commands (${MAC ? '⌘K or ⌘P' : 'Ctrl+K or Ctrl+P'})`} onClick={() => setPalette(true)}><Icon name="commands" /></button>
         <span class="rl-grow" />
         {offline && <span class="rl-chip rl-build-failed" role="status">Offline · edits save when Redline is back</span>}
         {working > 0 && (
@@ -879,7 +885,7 @@ function App() {
             ref={finder}
             class="rl-find"
             type="search"
-            placeholder={`Find file (${MAC ? '⌘' : 'Ctrl+'}P)`}
+            placeholder="Find file"
             aria-label="Find file"
             value={filter}
             onInput={(event) => setFilter(event.currentTarget.value)}

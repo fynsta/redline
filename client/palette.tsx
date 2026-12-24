@@ -4,7 +4,7 @@ import { matching, type Command } from './api.ts'
 const RECENT = 'rl-recent'
 const recent = (): string[] => { try { return JSON.parse(localStorage[RECENT]) } catch { return [] } }
 
-/** The command menu: every action, found by typing; the ones used last come first. */
+/** The command menu: every action and every file, found by typing; the ones used last come first. */
 export function Palette({ commands, close }: { commands: Command[]; close: () => void }) {
   const [query, setQuery] = useState('')
   const [at, setAt] = useState(0)
@@ -29,7 +29,7 @@ export function Palette({ commands, close }: { commands: Command[]; close: () =>
           aria-controls="rl-commands"
           aria-activedescendant={found[at] && `rl-command-${at}`}
           aria-label="Command"
-          placeholder="Type a command"
+          placeholder="Type a command or a file name"
           value={query}
           onInput={(event) => { setQuery(event.currentTarget.value); setAt(0) }}
           onKeyDown={(event) => {

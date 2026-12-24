@@ -6,7 +6,7 @@ import WebKit
 let origin = "http://localhost:4746"
 let serverLog = FileManager.default.temporaryDirectory.appendingPathComponent("redline-server.log")
 
-final class App: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate {
+final class App: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler {
   let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   let web = WKWebView()
   let recentMenu = NSMenu(title: "Open Recent")
@@ -26,6 +26,7 @@ final class App: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDele
     menus()
     listRecent()
     web.uiDelegate = self
+    web.configuration.userContentController.add(self, name: "redline")
     web.navigationDelegate = self
     titleWatch = web.observe(\.title) { [window] web, _ in window.title = web.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Redline" }
     window.title = "Redline"
@@ -110,15 +111,39 @@ final class App: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDele
     process.standardOutput = out
     FileManager.default.createFile(atPath: serverLog.path, contents: nil)
     process.standardError = try? FileHandle(forWritingTo: serverLog)
-    out.fileHandleForReading.readabilityHandler = { [web] handle in
+    out.fileHandleForReading.readabilityHandler = { handle in
       let text = String(decoding: handle.availableData, as: UTF8.self)
       if text.isEmpty { handle.readabilityHandler = nil }
       // the server prints its address once it listens
-      else if text.contains(origin) { DispatchQueue.main.async { web.load(URLRequest(url: URL(string: origin + "/")!)) } }
+      else if text.contains(origin) { DispatchQueue.main.async { self.load() } }
     }
     process.terminationHandler = { process in DispatchQueue.main.async { self.ended(process) } }
     server = process
     do { try process.run() } catch { ended(process) }
+  }
+
+  /// Loads the page, which first learns the other folders its command menu can offer: ~/… as Open Recent shows them.
+  func load() {
+    let others = recent.dropFirst().map { ($0 as NSString).abbreviatingWithTildeInPath }
+    let scripts = web.configuration.userContentController
+    scripts.removeAllUserScripts()
+    scripts.addUserScript(WKUserScript(source: "window.redlineRecent = " + String(decoding: try! JSONSerialization.data(withJSONObject: others), as: UTF8.self), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    web.load(URLRequest(url: URL(string: origin + "/")!))
+  }
+
+  // the page's command menu asks for what only the app can do
+  func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.frameInfo.isMainFrame, let ask = message.body as? [String: String] else { return }
+    // later, since choosing a folder waits for the user and must not hold up the page's message
+    DispatchQueue.main.async { [self] in
+      switch (ask["do"], ask["folder"].map { ($0 as NSString).expandingTildeInPath }) {
+      case ("fullscreen", _): window.toggleFullScreen(nil)
+      case ("open", nil): chooseFolder()
+      // only a folder of Open Recent: the page shows documents others wrote, so it does not get to name any folder
+      case ("open", let folder?) where recent.contains(folder): open(folder)
+      default: break
+      }
+    }
   }
 
   func ended(_ process: Process) {
