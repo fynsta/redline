@@ -10,6 +10,7 @@ import * as git from './git.ts'
 import * as kernel from './kernel.ts'
 import { isNotebook, parse, serialize } from './notebook.ts'
 import * as texproject from './texproject.ts'
+import * as zotero from './zotero.ts'
 
 const DIST = path.join(import.meta.dirname, '..', 'dist')
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.map': 'application/json', '.woff2': 'font/woff2' }
@@ -76,6 +77,8 @@ const routes: Record<string, Handler> = {
   'POST /api/tex/rename': ({ kind, from, to }) => texproject.rename(kind, from, to),
   'POST /api/tex/image': ({ name, data }) => texproject.addImage(name, data),
   'POST /api/tex/cite': ({ doi, file }) => texproject.addCitation(doi, file),
+  'GET /api/zotero': () => zotero.library(),
+  'POST /api/zotero/cite': ({ key }) => zotero.cite(key),
   'POST /api/focus': ({ file }) => latex.setFocus(file),
   'POST /api/build': () => latex.scheduleBuild(),
   'POST /api/pdf-to-source': ({ page, x, y }) => latex.pdfToSource(page, x, y),

@@ -16,6 +16,8 @@ A local editor for writing Markdown, LaTeX and Jupyter notebooks with Claude. Co
 
 ![The Land dialog with an AI-drafted commit message](docs/images/land.png)
 
+**Zotero.** `\cite{` also completes from your Zotero library. Picking an entry copies it into the project's .bib file.
+
 ## Install
 
 ```bash
@@ -23,7 +25,7 @@ npm install && npm run build && npm link
 redline path/to/folder        # --port 4747, --no-open
 ```
 
-Needs Node 24+ and the `claude` CLI signed in (`claude auth login`). For LaTeX: `latexmk` and `synctex`. To run notebook cells: `pip install jupyter-server ipykernel`.
+Needs Node 24+ and the `claude` CLI signed in (`claude auth login`). For LaTeX: `latexmk` and `synctex`. To run notebook cells: `pip install jupyter-server ipykernel`. To cite from Zotero: Zotero 7 or later running, with *Allow other applications on this computer to communicate with Zotero* turned on in its Settings → Advanced.
 
 Claude only gets read-only tools; it never writes files itself. Threads are kept in `.redline/` inside your project, which is excluded from git.
 

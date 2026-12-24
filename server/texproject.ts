@@ -61,6 +61,31 @@ export function addImage(name: string, base64: string) {
   return { path: texPath('', dir + file) }
 }
 
+/** Where a new .bib entry goes: the file in the editor if it is one, else the first the document names, else the project's first. With it, every .bib file and the keys they hold. */
+function bibliography(open = '') {
+  const bibs = sources().filter((file) => file.endsWith('.bib'))
+  const { root, document, keys } = names()
+  const named = document.flatMap((file) => scan(file).bibs).map((bib) => texPath(folderOf(root!), bib))
+  const file = open.endsWith('.bib') ? open : (named.find((bib) => bibs.includes(bib)) ?? bibs[0])
+  if (!file) throw new Error('The project has no .bib file to add it to')
+  return { file, bibs, keys }
+}
+
+/** Writes an entry at the end of a .bib file, a blank line before it. */
+function append(file: string, entry: string) {
+  const bib = readText(file)
+  writeText(file, bib + (!bib || bib.endsWith('\n\n') ? '' : bib.endsWith('\n') ? '\n' : '\n\n') + entry)
+}
+
+/** Adds an entry that comes with its key to the project's bibliography, unless a .bib file has that key already. */
+export function addEntry(key: string, entry: string) {
+  const { file, keys } = bibliography()
+  const has = keys.find(({ name }) => name === key)
+  if (has) return { key, file: has.file, added: false }
+  append(file, entry)
+  return { key, file, added: true }
+}
+
 /** Asks doi.org for a DOI's .bib entry and adds it to the project's bibliography; returns its key. */
 export async function addCitation(text: string, open: string) {
   let plain = text
@@ -68,11 +93,7 @@ export async function addCitation(text: string, open: string) {
   try { plain = decodeURIComponent(text) } catch {}
   const doi = /10\.\d{4,9}\/[^\s"]+/.exec(plain)?.[0].replace(/[.,;)>]+$/, '')
   if (!doi) throw new Error('That is not a DOI: one looks like 10.1000/xyz123')
-  const bibs = sources().filter((file) => file.endsWith('.bib'))
-  const { root, document, keys } = names()
-  const named = document.flatMap((file) => scan(file).bibs).map((bib) => texPath(folderOf(root!), bib))
-  const file = open.endsWith('.bib') ? open : (named.find((bib) => bibs.includes(bib)) ?? bibs[0])
-  if (!file) throw new Error('The project has no .bib file to add it to')
+  const { file, bibs, keys } = bibliography(open)
   const known = bibs.flatMap((bib) => scan(bib).dois).find((entry) => entry.doi.toLowerCase() === doi.toLowerCase())
   if (known) return { key: known.key, file, added: false }
   const response = await fetch(`https://doi.org/${encodeURIComponent(doi).replaceAll('%2F', '/')}`, { headers: { Accept: 'application/x-bibtex' }, signal: AbortSignal.timeout(15000) })
@@ -81,7 +102,6 @@ export async function addCitation(text: string, open: string) {
   const entry = tidyBib(await response.text(), keys.map(({ name }) => name))
   if (!entry) throw new Error(`doi.org has no BibTeX entry for ${doi}`)
   // read only now: the file may have changed while doi.org answered
-  const bib = readText(file)
-  writeText(file, bib + (!bib || bib.endsWith('\n\n') ? '' : bib.endsWith('\n') ? '\n' : '\n\n') + entry.text)
+  append(file, entry.text)
   return { key: entry.key, file, added: true }
 }

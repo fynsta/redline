@@ -1,5 +1,6 @@
-// LaTeX completion: commands and math after a backslash, environments in \begin{}, labels in \ref{}, bib keys in \cite{}, files in \input{} and \includegraphics{}.
-import { snippet, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+// LaTeX completion: commands and math after a backslash, environments in \begin{}, labels in \ref{}, bib keys and Zotero's entries in \cite{}, files in \input{} and \includegraphics{}.
+import { insertCompletionText, pickedCompletion, snippet, type Completion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { api } from './api.ts'
 import { folderOf, isCite, isFile, isRef, texNames, type TexNames } from '../server/text.ts'
 
 const COMMANDS = `section subsection subsubsection paragraph chapter part label ref eqref cref Cref autoref pageref cite citep citet
@@ -43,6 +44,26 @@ export async function projectNames() {
 
 const unique = (words: string[]) => [...new Set(words)]
 
+/** Zotero's entries under keys the project does not have, each copied into the project's .bib when picked; or what keeps them away. */
+async function zoteroOptions(taken: Set<string>): Promise<Completion[]> {
+  const { entries, hint }: { entries: { key: string; info: string }[]; hint: string } = await api('GET', '/api/zotero').catch(() => ({ entries: [], hint: '' }))
+  return [
+    ...entries.filter((entry) => !taken.has(entry.key)).map((entry): Completion => ({
+      label: entry.key,
+      type: 'text',
+      detail: 'Zotero',
+      info: entry.info || undefined,
+      // the key is written at once; the server tells of the changed .bib as of any file, and the checks then know the key
+      apply: (view, completion, from, to) => {
+        view.dispatch({ ...insertCompletionText(view.state, entry.key, from, to), annotations: pickedCompletion.of(completion) })
+        api('POST', '/api/zotero/cite', { key: entry.key }).catch((error) => alert(error.message))
+      },
+    })),
+    // said in the list, where the entries would be; picking it writes nothing
+    ...(hint ? [{ label: hint, type: 'text', apply: '', boost: -99 }] : []),
+  ]
+}
+
 export async function texCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   // inside the braces of a command, after its { or a comma: \cite{a,b|
   const arg = context.matchBefore(/\\([A-Za-z]+)\*?(?:\[[^\]]*\])*\{[^{}\\]*$/)
@@ -71,8 +92,9 @@ export async function texCompletions(context: CompletionContext): Promise<Comple
           : env,
       }))
     } else if (isRef(command)) options = project.labels.map((label) => ({ label: label.name, type: 'variable', detail: label.file, info: label.context }))
-    else if (isCite(command)) options = project.keys.map((key) => ({ label: key.name, type: 'text', info: key.info || undefined }))
-    else return null
+    else if (isCite(command)) {
+      options = [...project.keys.map((key) => ({ label: key.name, type: 'text', info: key.info || undefined })), ...(await zoteroOptions(new Set(project.keys.map((key) => key.name))))]
+    } else return null
     return { from, options, validFor: /^[^{},\s]*$/ }
   }
   const word = context.matchBefore(/\\[A-Za-z]*$/)
