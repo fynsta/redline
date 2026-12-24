@@ -268,3 +268,16 @@ test('tidyBib: one field a line under a free key; anything but an entry is refus
   assert.deepEqual(tidyBib(' @article{Smith_2020, title={A, B = C}, volume=3, DOI={10.1/x} }\n', ['Smith_2020']), { key: 'Smith_2020-2', text: '@article{Smith_2020-2,\n  title={A, B = C},\n  volume=3,\n  DOI={10.1/x}\n}\n' })
   assert.equal(tidyBib('<html>not found</html>', []), null)
 })
+
+test('tidyBib: what the registry sends cannot run commands or bring other entries along', () => {
+  const title = (value: string) => /title=\{(.*)\}\n/.exec(tidyBib(`@article{k, title={${value}}}`, [])?.text ?? '')?.[1]
+  assert.equal(title(String.raw`M{\"u}ller \& {\O}rsted: \textit{E. coli} and $\alpha^2$`), String.raw`M{\"u}ller \& {\O}rsted: \textit{E. coli} and $\alpha^2$`)
+  assert.equal(title(String.raw`\input{/etc/passwd} \\write18{x} ^^5cinput{x}`), String.raw`input{/etc/passwd} \\write18{x} ^5cinput{x}`)
+  for (const entry of [
+    '@article{a, title={x}}\n@preamble{"\\input{x}"}',
+    '@preamble{a, "x"}',
+    '@article{a, title={x}}}',
+    '@article{a, title="\\" # "input{x}"}',
+    '@article{a, title={\\} # {input}}',
+  ]) assert.equal(tidyBib(entry, []), null, entry)
+})
