@@ -419,27 +419,51 @@ mathrm mathbf mathit mathcal mathbb mathsf mathfrak text sqrt frac times cdot pm
 alpha beta gamma delta epsilon varepsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi varphi chi psi omega
 Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega textendash textemdash textquoteright textquoteleft
 textbackslash textasciitilde textasciicircum textbar textless textgreater vphantom`.split(/\s+/))
-/** The .bib entry a DOI's registry sent, one field a line, under a key that is not in `taken`; null when it is no entry. */
+/**
+ * A .bib entry from doi.org or Zotero, one field a line, under a key that is not in `taken`; null when it is no entry.
+ * Written anew from fields read strictly: BibTeX goes on after a mistake at the next @, so a malformed entry could hide a second one.
+ */
 export function tidyBib(entry: string, taken: string[]) {
-  const m = /^\s*@(\w+)\s*\{\s*([^,\s]+)\s*,([\s\S]*)\}\s*$/.exec(entry)
-  if (!m || /^(preamble|string|comment)$/i.test(m[1])) return null
-  // one entry and no more: its last brace is the one that closes it (BibTeX counts escaped braces too)
-  let depth = 1
-  for (const [brace] of m[3].matchAll(/[{}]/g)) if ((depth += brace === '{' ? 1 : -1) < 1) return null
-  // strings put together with # could make a command out of harmless halves
-  if (depth !== 1 || /["}]\s*#|#\s*["{]/.test(m[3])) return null
+  const head = /^\s*@(\w+)\s*\{\s*([^,\s{}"#%@]+)\s*,/.exec(entry)
+  if (!head || /^(preamble|string|comment)$/i.test(head[1])) return null
+  const fields: string[] = []
+  let at = head[0].length
+  while (!/^\s*\}\s*$/.test(entry.slice(at))) {
+    const name = /^\s*[A-Za-z][\w-]*\s*=\s*/.exec(entry.slice(at))
+    if (!name) return null
+    at += name[0].length
+    let end = at
+    if (entry[at] === '{' || entry[at] === '"') {
+      // BibTeX counts escaped braces too, and ends a quoted value at a quote outside braces
+      let depth = 0
+      do {
+        if (entry[end] === '{') depth++
+        else if (entry[end] === '}' && --depth < 0) return null
+        end++
+        if (end > entry.length) return null
+      } while (entry[at] === '{' ? depth : depth || entry[end] !== '"')
+      if (entry[at] === '"') end++
+    } else end += /^\w*/.exec(entry.slice(at))![0].length
+    if (end === at) return null
+    fields.push(name[0].trimStart() + entry.slice(at, end))
+    at = end
+    // no # that puts strings together, nothing but a comma or the end
+    const next = /^\s*(?:,|(?=\}\s*$))/.exec(entry.slice(at))
+    if (!next) return null
+    at += next[0].length
+  }
+  if (!fields.length) return null
   // ^^5c is a backslash to TeX
-  let body = m[3].replace(/\^{2,}/g, '^')
+  let body = fields.join(',\n  ').replace(/\^{2,}/g, '^')
   // again until nothing changes: \i\nput is \input once \nput has lost its backslash
   for (let before = ''; before !== body; ) {
     before = body
     body = body.replace(/\\([A-Za-z]+|[^A-Za-z])/g, (command, name) => (/[A-Za-z]/.test(name) && !BIB_COMMANDS.has(name) ? name : command))
   }
-  const base = m[2].replace(/[^\w:.-]/g, '') || 'entry'
+  const base = head[2].replace(/[^\w:.-]/g, '') || 'entry'
   let key = base
   for (let n = 2; taken.includes(key); n++) key = `${base}-${n}`
-  const fields = body.trim().replace(/,\s*(?=\w+\s*=\s*(?:[{"]|\w+\s*(?:,|$)))/g, ',\n  ').replace(/,$/, '')
-  return { key, text: `@${m[1]}{${key},\n  ${fields}\n}\n` }
+  return { key, text: `@${head[1]}{${key},\n  ${body}\n}\n` }
 }
 
 const LEVELS: Record<string, number> = { part: 0, chapter: 1, section: 2, subsection: 3, subsubsection: 4 }

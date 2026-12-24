@@ -281,5 +281,12 @@ test('tidyBib: what the registry sends cannot run commands or bring other entrie
     '@article{a, title={x}}}',
     '@article{a, title="\\" # "input{x}"}',
     '@article{a, title={\\} # {input}}',
+    '@article{a, title=x @string{y = "z"}, volume=1}',
+    '@article{a, @preamble{"\\input{x}"}, volume=1}',
+    '@article{a, title=x # y}',
+    '@article{a, title={x} % {\n, b={c}}',
+    '@article{a, title="x}',
+    '@article{a, title={x}',
+    '@article{a, }',
   ]) assert.equal(tidyBib(entry, []), null, entry)
 })
