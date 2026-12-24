@@ -4,13 +4,15 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { createEditor, type Mark } from './editor.ts'
 import { createPdfPane } from './pdf.ts'
 import { locate, commonEnds, diffWords } from '../server/text.ts'
-import { api, listDir, setFlush, type Act } from './api.ts'
-import { Modal, type ModalState } from './modals.tsx'
+import { api, download, listDir, setFlush, type Act, type Command } from './api.ts'
+import { Modal, type ModalState, type Say } from './modals.tsx'
+import { Palette } from './palette.tsx'
 import { ThreadCard } from './thread.tsx'
 import { Icon } from './icons.tsx'
 import { isNotebook } from '../server/notebook.ts'
 
 const SAVE_DELAY_MS = 300
+const FOLLOW_DELAY_MS = 400
 const MAC = /Mac/.test(navigator.platform)
 
 /** Pane sizes: the side panes in px, `split` as the editor's share of the room it has with the preview. */
@@ -183,7 +185,7 @@ function PaneToggle({ label, x, shown, disabled, toggle }: { label: string; x: n
 
 const EMPTY = {
   project: { name: '', git: false, superproject: null },
-  settings: { mode: 'suggest', model: '', effort: '', bumpParentPointer: false, texRoot: '' },
+  settings: { mode: 'suggest', model: '', effort: '', bumpParentPointer: false, texRoot: '', goals: {} },
   threads: [],
   jobs: [],
   load: { running: 0, queued: 0 },
@@ -247,13 +249,25 @@ function App() {
   const [active, setActive] = useState<string | null>(null)
   const [modal, setModal] = useState<ModalState>(null)
   const [gitStatus, setGitStatus] = useState<any>(null)
-  const [toast, setToast] = useState<{ text: string; error: boolean } | null>(null)
+  const [toast, setToast] = useState<{ text: string; error: boolean; action?: Parameters<Say>[2] } | null>(null)
   const [showResolved, setShowResolved] = useState(false)
   const [thisFile, setThisFile] = useStored('rl-this-file', false)
-  /** what the left pane lists: the files, or the LaTeX document's headings */
-  const [navView, setNavView] = useStored<'files' | 'outline'>('rl-nav', 'files')
+  /** what the left pane lists: the files, the LaTeX document's headings, or the notes to come back to */
+  const [navView, setNavView] = useStored<'files' | 'outline' | 'todos'>('rl-nav', 'files')
   const [outline, setOutline] = useState<{ file: string; line: number; level: number; title: string; words: number }[]>([])
-  const refreshOutline = () => api('GET', '/api/tex/outline').then(setOutline, () => {})
+  /** words the document has gained today */
+  const [today, setToday] = useState(0)
+  const [todos, setTodos] = useState<{ file: string; line: number; text: string }[]>([])
+  const refreshOutline = () => {
+    api('GET', '/api/tex/outline').then(({ headings, today }) => { setOutline(headings); setToday(today) }, () => {})
+    api('GET', '/api/tex/todos').then(setTodos, () => {})
+  }
+  const [palette, setPalette] = useState(false)
+  /** whether the PDF scrolls along to where the cursor is */
+  const [follow, setFollow] = useStored('rl-follow', true)
+  const following = useRef(follow)
+  following.current = follow
+  const followTimer = useRef<number>(undefined)
   const [busy, setBusy] = useState('')
   const [offline, setOffline] = useState(false)
   const [filter, setFilter] = useState('')
@@ -284,8 +298,8 @@ function App() {
   const dirty = useRef(false)
   const saveTimer = useRef<number>(undefined)
 
-  const say = (text: string, error = false) => {
-    setToast({ text, error })
+  const say: Say = (text, error = false, action) => {
+    setToast({ text, error, action })
     setTimeout(() => setToast((shown) => (shown?.text === text ? null : shown)), error ? 12000 : 7000)
   }
   /** Runs a server action, showing its failure instead of throwing. */
@@ -332,10 +346,10 @@ function App() {
     then?.(editor.current!)
   }
   /** Scrolls the PDF to a line of the open file; `quiet` when the line may not be in the PDF. */
-  const showInPdf = (line: number, quiet = false) =>
+  const showInPdf = (line: number, quiet = false, onlyIfHidden = false) =>
     act(async () => {
       const spot = await api('POST', '/api/source-to-pdf', { file: current.current, line })
-      if (spot?.page) pdf.current!.goto(spot.page, spot.y)
+      if (spot?.page) pdf.current!.goto(spot.page, spot.y, onlyIfHidden)
       else if (!quiet) say('No PDF position for this line')
     })
   /** Opens the source behind a point of the PDF (PDF points from the top left of `page`). */
@@ -373,16 +387,24 @@ function App() {
         requestAnimationFrame(() => document.querySelector(`.rl-threads [data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' }))
       },
       toPdf: (line) => showInPdf(line),
+      moved: () => {
+        clearTimeout(followTimer.current)
+        if (!following.current || !/\.tex$/i.test(current.current)) return
+        followTimer.current = window.setTimeout(() => showInPdf(editor.current!.cursorLine(), true, true), FOLLOW_DELAY_MS)
+      },
       comment: async (text, on) => !!(await startThread({ quote: on.text, pos: on.from, text })),
       open: (path, line) => act(() => openFile(path, (e) => e.revealLine(line))),
       rename: (kind, name) => {
         const to = prompt(`Rename ${name} in every file to`, name)?.trim()
         if (!to || to === name) return
-        act(async () => {
-          const { files } = await api('POST', '/api/tex/rename', { kind, from: name, to })
-          await reload(current.current)
-          say(`Renamed ${name} to ${to} in ${files} file${files === 1 ? '' : 's'}`)
-        })
+        const change = (from: string, to: string, undo?: Parameters<Say>[2]) =>
+          act(async () => {
+            const { files } = await api('POST', '/api/tex/rename', { kind, from, to })
+            await reload(current.current)
+            say(`Renamed ${from} to ${to} in ${files} file${files === 1 ? '' : 's'}`, false, undo)
+          })
+        // the new name was free, so renaming it back finds just what this changes
+        change(name, to, { label: 'Undo', run: () => change(to, name) })
       },
       image: (image) =>
         act(async () => {
@@ -403,11 +425,17 @@ function App() {
 
     const onKey = (event: KeyboardEvent) => {
       // taken by the editor: Cmd+B on a selection in LaTeX makes it bold
-      if (!(MAC ? event.metaKey : event.ctrlKey) || event.shiftKey || event.defaultPrevented) return
+      if (!(MAC ? event.metaKey : event.ctrlKey) || event.defaultPrevented) return
+      if (event.shiftKey) {
+        if (event.key.toLowerCase() !== 'f') return
+        event.preventDefault()
+        return setModal({ kind: 'replace' })
+      }
       // with Alt held the key is another character, so that one goes by its place on the keyboard
       const key = event.altKey ? event.code : event.key.toLowerCase()
       const ask = document.querySelector<HTMLTextAreaElement>('.rl-ask textarea')
       if (key === 'KeyM' && ask) ask.focus()
+      else if (key === 'k') setPalette((shown) => !shown)
       else if (key === 'p') { setNavView('files'); reach('hideTree', finder) }
       else if (key === 'b') togglePane('hideTree')
       // in the PDF pane Cmd+F searches the PDF; in the editor CodeMirror has it
@@ -572,6 +600,23 @@ function App() {
       else await reload(bib)
     })
   }
+  const goalKey = (heading: { file: string; title: string }) => `${heading.file}\n${heading.title}`
+  const setGoal = (heading: { file: string; title: string }) => {
+    const { goals } = server.settings
+    const answer = prompt(`How many words should “${heading.title}” get? Empty for no goal`, goals[goalKey(heading)] ?? '')
+    if (answer === null) return
+    const words = Math.round(Number(answer.replace(/[.,\s]/g, '')))
+    if (!(words >= 0)) return say('That is not a number of words', true)
+    const { [goalKey(heading)]: _, ...rest } = goals
+    act(() => api('PUT', '/api/settings', { goals: words ? { ...rest, [goalKey(heading)]: words } : rest }))
+  }
+  const exportZip = () =>
+    act(async () => {
+      say('Building the document for the export…')
+      const { files } = await api('POST', '/api/tex/export')
+      download('/api/made?what=export', `${server.project.name}.zip`)
+      say(`Exported ${files.length} files, the .tex ones without comments:\n${files.slice(0, 12).join('\n')}${files.length > 12 ? '\n…' : ''}`)
+    })
   const newFile = (dir: string) => {
     const path = prompt('New file (.tex, .md, .ipynb, .bib, .txt …)', dir)?.trim()
     if (!path || path === dir) return
@@ -678,6 +723,7 @@ function App() {
       return id
     })
   }
+  const downloadPdf = () => download('/api/pdf?whole', `${server.project.name}.pdf`)
   const pull = async () => {
     setBusy('pull')
     const result = await act(() => api('POST', '/api/git/pull'))
@@ -694,12 +740,68 @@ function App() {
     setModal({ kind: 'land', status })
   }
 
+  /** Every action the command menu offers here and now. */
+  const commands = (): Command[] => {
+    const mod = (key: string) => (MAC ? `⌘${key}` : `Ctrl+${key}`)
+    const shift = (key: string) => (MAC ? `⇧⌘${key}` : `Ctrl+Shift+${key}`)
+    const inText = (command: Parameters<NonNullable<typeof editor.current>['run']>[0], otherwise: string) => () => { if (!editor.current!.run(command)) say(otherwise, true) }
+    const when = (on: unknown, ...list: Command[]) => (on ? list : [])
+    const texText = /\.tex$/i.test(file)
+    const { git } = server.project
+    // the heading the cursor is under
+    const heading = outline.findLast((heading) => heading.file === file && heading.line <= (editor.current?.cursorLine() ?? 0))
+    return [
+      { name: 'Go to file…', keys: mod('P'), run: () => { setNavView('files'); reach('hideTree', finder) } },
+      ...when(file, { name: 'Search in this file', keys: mod('F'), run: inText('find', '') }),
+      { name: 'Search and replace in every file…', keys: shift('F'), run: () => setModal({ kind: 'replace' }) },
+      { name: 'New file…', run: () => newFile('') },
+      ...when(file,
+        { name: 'Rename this file…', run: () => rename(file) },
+        { name: MAC ? 'Reveal this file in Finder' : 'Show this file in its folder', run: () => act(() => api('POST', '/api/reveal', { path: file })) }),
+      ...when(texText,
+        { name: 'Align the columns of this table', keys: shift('A'), run: inText('align', 'The cursor is not in a table or an aligned formula') },
+        { name: 'Turn the selected CSV into a table', run: inText('table', 'Select lines with the same number of cells first, separated by tabs, commas or semicolons') },
+        { name: 'Wrap in an environment', keys: shift('E'), run: inText('wrap', '') }),
+      ...when(showPdf,
+        { name: 'Add a citation from a DOI…', run: addCitation },
+        { name: 'Check before handing in…', run: () => setModal({ kind: 'check' }) },
+        { name: 'Build the PDF', keys: mod('S'), run: () => act(() => api('POST', '/api/build')) },
+        { name: 'Show the cursor in the PDF', keys: mod('J'), run: () => showInPdf(editor.current!.cursorLine()) },
+        { name: follow ? 'PDF: stop following the cursor' : 'PDF: follow the cursor', run: () => setFollow(!follow) },
+        { name: 'Find in the PDF', run: () => { setLayout((l) => ({ ...l, hidePreview: false })); openPdfFind() } },
+        { name: 'Download the PDF', run: downloadPdf },
+        { name: 'Export for arXiv or a journal (zip)', run: exportZip }),
+      ...when(showPdf && git, { name: 'PDF of what changed since a commit…', run: () => setModal({ kind: 'marked' }) }),
+      ...when(showPdf && server.build.errors.length, { name: 'Show the build errors', run: () => setModal({ kind: 'errors' }) }),
+      ...when(showPdf && server.build.canChapter, { name: server.settings.chapterOnly ? 'PDF: show the whole document' : 'PDF: show this chapter only', run: () => act(() => api('PUT', '/api/settings', { chapterOnly: !server.settings.chapterOnly })) }),
+      ...when(outline.length, { name: 'Show the outline', run: () => { setNavView('outline'); setLayout((l) => ({ ...l, hideTree: false })) } }),
+      ...when(todos.length, { name: 'Show the to-dos', run: () => { setNavView('todos'); setLayout((l) => ({ ...l, hideTree: false })) } }),
+      ...when(heading, { name: `Set a word goal for “${heading?.title}”…`, run: () => setGoal(heading!) }),
+      ...when(notebook,
+        { name: 'Run all cells', run: () => runCells() },
+        { name: 'Restart the kernel', run: () => act(() => api('POST', '/api/notebook/stop', { file, restart: true })) }),
+      ...when(git && file,
+        { name: 'Ask the AI to review recent changes…', run: () => setModal({ kind: 'review', file }) },
+        { name: 'History of this file', run: () => setModal({ kind: 'history', file }) }),
+      ...when(git,
+        { name: 'Changes since the last commit', run: () => setModal({ kind: 'diff' }) },
+        { name: 'Pull', run: pull },
+        { name: 'Land: commit and push…', run: land }),
+      { name: layout.hideTree ? 'Show the files' : 'Hide the files', keys: mod('B'), run: () => togglePane('hideTree') },
+      ...when(hasPreview, { name: layout.hidePreview ? 'Show the preview' : 'Hide the preview', run: () => togglePane('hidePreview') }),
+      { name: layout.hideThreads ? 'Show the threads' : 'Hide the threads', run: () => togglePane('hideThreads') },
+      ...(['light dark', 'light', 'dark'] as const).filter((other) => other !== scheme).map((other) => ({ name: `Theme: ${{ 'light dark': 'match the system', light: 'light', dark: 'dark' }[other]}`, run: () => setScheme(other) })),
+      { name: 'Settings…', run: () => setModal({ kind: 'settings' }) },
+    ]
+  }
+
   return (
     <div class="rl-app" style={{ gridTemplateColumns: columns }}>
       <header class="rl-top">
         <h1>Redline</h1>
         <span class="rl-project">{server.project.name}</span>
         <button class="rl-iconbtn" aria-label="Review recent changes" title="Review recent changes" onClick={() => setModal({ kind: 'review', file })} disabled={!file || !server.project.git}><Icon name="review" /></button>
+        <button class="rl-iconbtn" aria-label="Commands" title={`Commands (${MAC ? '⌘' : 'Ctrl+'}K)`} onClick={() => setPalette(true)}><Icon name="commands" /></button>
         <span class="rl-grow" />
         {offline && <span class="rl-chip rl-build-failed" role="status">Offline · edits save when Redline is back</span>}
         {working > 0 && (
@@ -712,7 +814,7 @@ function App() {
             {server.build.status === 'building' ? 'Building PDF…' : server.build.status === 'ok' ? 'PDF up to date' : `PDF failed · ${server.build.errors.length} error${server.build.errors.length === 1 ? '' : 's'}`}
           </button>
         )}
-        {showPdf && <button class="rl-iconbtn" disabled={!server.build.hasPdf} aria-label="Download PDF" title="Download the whole PDF (builds it first when the preview shows one chapter)" onClick={() => Object.assign(document.createElement('a'), { href: '/api/pdf?whole', download: `${server.project.name}.pdf` }).click()}><Icon name="download" /></button>}
+        {showPdf && <button class="rl-iconbtn" disabled={!server.build.hasPdf} aria-label="Download PDF" title="Download the whole PDF (builds it first when the preview shows one chapter)" onClick={downloadPdf}><Icon name="download" /></button>}
         {server.project.git && (
           <>
             <button class="rl-iconbtn" aria-label="History" title="History" onClick={() => setModal({ kind: 'history', file })} disabled={!file}><Icon name="history" /></button>
@@ -729,26 +831,47 @@ function App() {
       </header>
 
       <nav class="rl-tree" hidden={layout.hideTree} onContextMenu={(event) => { event.preventDefault(); setMenu({ ...menuAt(event), items: [{ label: 'New file…', run: () => newFile('') }, '-', ...pathItems('')] }) }}>
-        {outline.length > 0 && (
+        {outline.length + todos.length > 0 && (
           <div class="rl-navtabs" role="tablist">
             <button role="tab" aria-selected={navView === 'files'} onClick={() => setNavView('files')}>Files</button>
             <button role="tab" aria-selected={navView === 'outline'} onClick={() => setNavView('outline')}>Outline</button>
+            {todos.length > 0 && <button role="tab" aria-selected={navView === 'todos'} onClick={() => setNavView('todos')}>To-do {todos.length}</button>}
           </div>
         )}
-        {navView === 'outline' && outline.length > 0 ? (
+        {navView === 'todos' && todos.length > 0 ? (
           <div class="rl-outline">
-            {outline.map((heading) => (
+            {todos.map((todo) => (
+              <button class={todo.file === file ? 'here' : ''} title={`${todo.file}:${todo.line}`} onClick={() => act(() => openFile(todo.file, (e) => e.revealLine(todo.line)))}>
+                <span>{todo.text}</span>
+              </button>
+            ))}
+          </div>
+        ) : navView === 'outline' && outline.length > 0 ? (
+          <div class="rl-outline">
+            {today !== 0 && <p class="rl-hint">{today > 0 ? '+' : '−'}{Math.abs(today).toLocaleString()} words today</p>}
+            {outline.map((heading) => {
+              const goal = server.settings.goals[goalKey(heading)]
+              return (
               <button
                 class={heading.file === file ? 'here' : ''}
                 style={{ paddingLeft: `${8 + (heading.level - topLevel) * 12}px` }}
-                title={`${heading.file}:${heading.line}`}
+                title={`${heading.file}:${heading.line}\nRight-click to set a word goal`}
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setMenu({ ...menuAt(event), items: [{ label: 'Set a word goal…', run: () => setGoal(heading) }] })
+                }}
                 // the PDF follows: a heading not in the chapter-only PDF stays quiet
                 onClick={() => act(() => openFile(heading.file, (e) => { e.revealLine(heading.line); showInPdf(heading.line, true) }))}
               >
                 <span>{heading.title}</span>
-                <small title="Words, without math, tables and commands">{heading.words.toLocaleString()}</small>
+                <small class={goal && heading.words >= goal ? 'rl-reached' : ''} title="Words, without math, tables and commands">
+                  {heading.words.toLocaleString()}{goal ? ` / ${goal.toLocaleString()}` : ''}
+                  {goal && <progress max={goal} value={heading.words} aria-label={`Words of ${heading.title}`} />}
+                </small>
               </button>
-            ))}
+              )
+            })}
           </div>
         ) : (
           <>
@@ -824,6 +947,7 @@ function App() {
               </>
             )}
             <button class="rl-iconbtn" aria-label="Find in the PDF" title={`Find in the PDF (${MAC ? '⌘' : 'Ctrl+'}F in the PDF)`} onClick={() => (pdfFind ? closePdfFind() : openPdfFind())}><Icon name="search" /></button>
+            <button aria-pressed={follow} title={follow ? 'The PDF follows the cursor; click to stop' : 'Have the PDF follow the cursor'} onClick={() => setFollow(!follow)}>Follow</button>
             <button aria-label="Zoom out" title="Zoom out" onClick={() => pdf.current!.setZoom(pdfZoom / 1.25)}>−</button>
             <button title="Fit the width (Ctrl+scroll or pinch to zoom)" onClick={() => pdf.current!.setZoom(1)}>{Math.round(pdfZoom * 100)}%</button>
             <button aria-label="Zoom in" title="Zoom in" onClick={() => pdf.current!.setZoom(pdfZoom * 1.25)}>+</button>
@@ -890,7 +1014,12 @@ function App() {
         />
       )}
       {menu && <Menu {...menu} close={() => setMenu(null)} />}
-      {toast && <div class={`rl-toast ${toast.error ? 'rl-error' : ''}`} onClick={() => setToast(null)}>{toast.text}</div>}
+      {palette && <Palette commands={commands()} close={() => { setPalette(false); editor.current!.focus() }} />}
+      {toast && (
+        <div class={`rl-toast ${toast.error ? 'rl-error' : ''}`} role="status" onClick={() => setToast(null)}>
+          {toast.text}{toast.action && <button onClick={toast.action.run}>{toast.action.label}</button>}
+        </div>
+      )}
     </div>
   )
 }

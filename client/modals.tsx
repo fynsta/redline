@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'preact/hooks'
 import { api, type Act } from './api.ts'
 import { parseWordDiff, reverseDiff, statusWord, type DiffPart } from '../server/text.ts'
+import { Check, Marked, Replace } from './tools.tsx'
 
 const HISTORY_PAGE = 40
+
+/** Shows a message for a while, with a button for what can be done about it. */
+export type Say = (text: string, error?: boolean, action?: { label: string; run: () => void }) => void
 
 export type ModalState =
   | null
@@ -14,8 +18,12 @@ export type ModalState =
   /** `from`: show what the commits since that one changed, after a pull, instead of the uncommitted changes */
   | { kind: 'diff'; from?: string }
   | { kind: 'settings' }
+  | { kind: 'check' }
+  | { kind: 'replace' }
+  /** the PDF that marks what changed since a commit */
+  | { kind: 'marked' }
 
-type Props = {
+export type Props = {
   state: ModalState
   server: any
   close: () => void
@@ -27,7 +35,7 @@ type Props = {
   scheme: string
   setScheme: (scheme: string) => void
   act: Act
-  say: (text: string, error?: boolean) => void
+  say: Say
   refreshGit: () => void
   open: (path: string, line?: number) => void
   /** Opens the file at the line and starts a thread there asking the AI for `text`. */
@@ -297,7 +305,7 @@ export function Modal(props: Props) {
     return () => removeEventListener('keydown', onKey)
   }, [state?.kind])
   if (!state) return null
-  const wide = state.kind === 'history' || state.kind === 'diff'
+  const wide = ['history', 'diff', 'check', 'replace'].includes(state.kind)
   return (
     <div class="rl-backdrop" onClick={(event) => event.target === event.currentTarget && state.kind !== 'merge' && props.close()}>
       <div class={`rl-modal ${wide ? 'rl-wide' : ''}`}>
@@ -308,6 +316,9 @@ export function Modal(props: Props) {
         {state.kind === 'diff' && <Diff {...props} state={state} />}
         {state.kind === 'settings' && <Settings {...props} />}
         {state.kind === 'errors' && <Errors {...props} />}
+        {state.kind === 'check' && <Check {...props} />}
+        {state.kind === 'replace' && <Replace {...props} />}
+        {state.kind === 'marked' && <Marked {...props} />}
       </div>
     </div>
   )

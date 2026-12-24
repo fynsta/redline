@@ -2,7 +2,7 @@
 import { EditorView, basicSetup } from 'codemirror'
 import { Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { lintGutter } from '@codemirror/lint'
-import { bibSupport, buildIssues, insertCite, recheck, showBuildIssues, texLanguageData, texSupport, type TexActions } from './tex.ts'
+import { alignColumns, bibSupport, buildIssues, insertCite, recheck, selectionToTable, showBuildIssues, texLanguageData, texSupport, wrapInEnvironment, type TexActions } from './tex.ts'
 import { Decoration, WidgetType, keymap, showTooltip, type DecorationSet, type Tooltip } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { HighlightStyle, StreamLanguage, type StreamParser, defaultHighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -27,7 +27,7 @@ import { lua } from '@codemirror/legacy-modes/mode/lua'
 import { octave } from '@codemirror/legacy-modes/mode/octave'
 import { fSharp, oCaml } from '@codemirror/legacy-modes/mode/mllike'
 import { onEnter } from './api.ts'
-import { searchPanelOpen } from '@codemirror/search'
+import { openSearchPanel, searchPanelOpen } from '@codemirror/search'
 import { searchBar } from './search.ts'
 
 /** A stretch of the document drawn for a thread; `insert` adds proposed text after it, `dot` a small clickable marker titled with it. */
@@ -163,7 +163,7 @@ const languageFor = (file: string, on: TexActions): Extension =>
 
 export function createEditor(
   parent: HTMLElement,
-  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean } & TexActions,
+  on: { edit: (text: string) => void; thread: (id: string) => void; toPdf: (line: number) => void; /** The cursor has moved, or the text around it. */ moved: () => void; comment: (text: string, on: Selection) => Promise<boolean>; /** Runs the notebook cell at an index; false when the file is no notebook. */ run: (index: number) => boolean } & TexActions,
 ) {
   let loading = false
   /** A box under the selection to comment on it; a click in it takes the keyboard, Esc gives it back. */
@@ -237,6 +237,7 @@ export function createEditor(
       keymap.of([{ key: 'Mod-j', run: (v) => { on.toPdf(v.state.doc.lineAt(v.state.selection.main.head).number); return true } }]),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !loading) on.edit(update.state.doc.toString())
+        if ((update.selectionSet || update.docChanged) && !loading) on.moved()
       }),
       EditorView.domEventHandlers({
         click: (event) => {
@@ -274,6 +275,8 @@ export function createEditor(
     /** Checks the names in the open file again: a file of the project changed. */
     recheck: () => recheck(view),
     cite: (key: string) => insertCite(view, key),
+    /** Runs a command on the text; false when it does not apply where the cursor is. */
+    run: (command: 'align' | 'table' | 'wrap' | 'find') => ({ align: alignColumns, table: selectionToTable, wrap: wrapInEnvironment, find: openSearchPanel })[command](view),
     setMarks: (marks: Mark[]) => view.dispatch({ effects: setMarks.of(marks) }),
     /** Puts the cursor at `pos`, or selects up to `to`, and takes the keyboard. */
     reveal(pos: number, to = pos) {

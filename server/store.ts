@@ -47,14 +47,16 @@ export type Settings = {
   chapterOnly: boolean
   /** root .tex relative to the project, empty to detect */
   texRoot: string
+  /** how many words a chapter should get, by `file` and title with a line break between; a renamed heading loses its own */
+  goals: Record<string, number>
 }
-type State = { settings: Settings; threads: Thread[]; sessions: Record<string, { id: string; turns: number; /** edits whose correction this session was told of */ told?: string[]; /** the system prompt it began under */ system?: string }>; nextId: number }
+type State = { settings: Settings; threads: Thread[]; sessions: Record<string, { id: string; turns: number; /** edits whose correction this session was told of */ told?: string[]; /** the system prompt it began under */ system?: string }>; nextId: number; /** the day's first word count, to tell what was written since */ day?: { date: string; root: string; words: number } }
 
 export const EDITABLE = /\.(tex|md|markdown|bib|txt|sty|cls|ipynb)$/i
 
 export const project = { root: '', gitRoot: null as string | null, superproject: null as string | null }
 export let state: State = {
-  settings: { mode: 'suggest', model: 'opus', effort: 'medium', bumpParentPointer: true, precompilePreamble: true, chapterOnly: true, texRoot: '' },
+  settings: { mode: 'suggest', model: 'opus', effort: 'medium', bumpParentPointer: true, precompilePreamble: true, chapterOnly: true, texRoot: '', goals: {} },
   threads: [],
   sessions: {},
   nextId: 1,

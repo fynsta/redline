@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames, texOutline, warningsIn, scanTex, texUses, renameTex, countWords, fileExists, tidyBib } from '../server/text.ts'
+import { locate, between, commonEnds, parseConflicts, resolveConflicts, parseWordDiff, reverseDiff, diffWords, fitDiff, statusWord, includeArgs, texNames, texOutline, warningsIn, scanTex, texUses, renameTex, countWords, fileExists, tidyBib, findIn, stripComments } from '../server/text.ts'
 
 test('locate: unique, nearest to hint, ambiguous, absent', () => {
   assert.equal(locate('a b c', 'b'), 2)
@@ -289,4 +289,38 @@ test('tidyBib: what the registry sends cannot run commands or bring other entrie
     '@article{a, title={x}',
     '@article{a, }',
   ]) assert.equal(tidyBib(entry, []), null, entry)
+})
+
+test('findIn: case, whole words, regular expressions, and what each match becomes', () => {
+  const found = (query: Parameters<typeof findIn>[1]) => findIn('Über den Uber.\nüber $1 (x)', query).map((m) => `${m.line}:${m.text}>${m.becomes}`)
+  assert.deepEqual(found({ find: 'über', replace: '$1' }), ['1:Über>$1', '2:über>$1'])
+  assert.deepEqual(found({ find: 'ber', word: true }), [])
+  assert.deepEqual(found({ find: 'über', matchCase: true }), ['2:über>'])
+  assert.deepEqual(found({ find: '(\\w)ber', regexp: true, replace: '$1-$&-$$-$2' }), ['1:Uber>U-Uber-$-'])
+  assert.deepEqual(found({ find: '(x)' }), ['2:(x)>'])
+  assert.deepEqual(found({ find: 'q*', regexp: true }), [])
+  assert.throws(() => found({ find: '(', regexp: true }))
+  assert.deepEqual(findIn('a b c\nd', { find: 'b' })[0].before + '|' + findIn('a b c\nd', { find: 'b' })[0].after, 'a | c')
+})
+
+test('stripComments: comments go, code, links and escaped percent signs stay', () => {
+  assert.equal(stripComments(String.raw`a % secret
+  % a whole line
+b%
+50\% \\% after a line break
+\url{x%20y} \verb|%| c
+\begin{verbatim}
+% shown
+\end{verbatim}
+\begin{comment}
+hidden
+\end{comment}
+%`), String.raw`a %
+b%
+50\% \\%
+\url{x%20y} \verb|%| c
+\begin{verbatim}
+% shown
+\end{verbatim}
+`)
 })

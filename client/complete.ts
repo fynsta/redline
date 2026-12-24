@@ -87,7 +87,8 @@ export async function texCompletions(context: CompletionContext): Promise<Comple
         label: env,
         type: 'type',
         // \begin{name} gets its \end, past the } that bracket closing put in
-        apply: command === 'begin'
+        // with a cursor in both names, as F2 puts them, the \end is there
+        apply: command === 'begin' && context.state.selection.ranges.length === 1
           ? (view, completion, from, to) => snippet(`${env}}\n\t#{}\n\\end{${env}}`)(view, completion, from, view.state.sliceDoc(to, to + 1) === '}' ? to + 1 : to)
           : env,
       }))

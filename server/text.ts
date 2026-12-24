@@ -284,14 +284,17 @@ export function renameTex(text: string, kind: 'label' | 'key', from: string, to:
 }
 
 const NOT_PROSE = String.raw`equation|align|gather|multline|eqnarray|displaymath|math|tikzpicture|lstlisting|verbatim|tabular`
-/** How many words of prose LaTeX has: math, code, tables, commands and arguments that are names do not count. */
-export const countWords = (tex: string) =>
-  uncomment(tex)
-    .replace(new RegExp(String.raw`\\begin\{(${NOT_PROSE})(\*?)\}[\s\S]*?\\end\{\1\2\}`, 'g'), ' ')
-    .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?:\\.|[^$\\])*\$/g, ' ')
-    .replace(/\\(?!hyperref)(?:label|\w*ref|\w*cite\w*|begin|end|input|include|includegraphics|bibliography\w*|url|href|[vh]space|usepackage)\*?(?:\[[^\]]*\])*\{[^{}]*\}/g, ' ')
-    .replace(/\\[A-Za-z@]+\*?(?:\[[^\]]*\])*/g, ' ')
-    .match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0
+/** Only the prose of LaTeX: math, code, tables, commands and arguments that are names are blanked out with a character no word has, so every other stays where it was. */
+export const prose = (tex: string) => {
+  const blank = (text: string) => text.replace(/[^\n]/g, '\0')
+  return uncomment(tex)
+    .replace(new RegExp(String.raw`\\begin\{(${NOT_PROSE})(\*?)\}[\s\S]*?\\end\{\1\2\}`, 'g'), blank)
+    .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|(?<!\\)\$(?:\\.|[^$\\])*\$/g, blank)
+    .replace(/\\(?!hyperref)(?:label|\w*ref|\w*cite\w*|begin|end|input|include|includegraphics|bibliography\w*|url|href|[vh]space|usepackage)\*?(?:\[[^\]]*\])*\{[^{}]*\}/g, blank)
+    .replace(/\\[A-Za-z@]+\*?(?:\[[^\]]*\])*/g, blank)
+}
+/** How many words of prose LaTeX has. */
+export const countWords = (tex: string) => prose(tex).match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0
 
 /** The project path of a file LaTeX names: it looks from `folder`, '' or ending in '/', where it runs. */
 export function texPath(folder: string, name: string) {
@@ -305,7 +308,7 @@ export const folderOf = (file: string) => file.slice(0, file.lastIndexOf('/') + 
 /** The project path of the .tex file an \input or \include names, with or without its extension. */
 export const inputPath = (root: string | null, name: string) => texPath(folderOf(root ?? ''), name.trim().replace(/\.tex$/, '') + '.tex')
 /** Turns an offset into a line number, counted from 1. */
-function lineOf(text: string) {
+export function lineOf(text: string) {
   const starts = [0]
   for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1)
   return (offset: number) => {
@@ -319,7 +322,7 @@ function lineOf(text: string) {
   }
 }
 /** A .bib field's value with its braces and quotes taken off. */
-function bibField(entry: string, name: string) {
+export function bibField(entry: string, name: string) {
   const m = new RegExp(`(?:^|[,\\s])${name}\\s*=\\s*`, 'i').exec(entry)
   if (!m) return ''
   const at = m.index + m[0].length
@@ -526,3 +529,31 @@ export function warningsIn(log: string) {
   }
   return warnings
 }
+
+export type Query = { find: string; replace?: string; matchCase?: boolean; word?: boolean; regexp?: boolean }
+/** Where `query` is in `text`: the match with the rest of its line, and what it would become. */
+export function findIn(text: string, { find, replace = '', matchCase, word, regexp }: Query) {
+  if (!find) return []
+  const source = regexp ? find : find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(word ? String.raw`(?<![\p{L}\p{N}_])(?:${source})(?![\p{L}\p{N}_])` : source, matchCase ? 'gmu' : 'gimu')
+  const line = lineOf(text)
+  return [...text.matchAll(pattern)].filter((m) => m[0]).map((m) => {
+    const from = m.index
+    const to = from + m[0].length
+    const end = text.indexOf('\n', to)
+    return {
+      from, to, line: line(from), text: m[0],
+      // $1 and $& as in the editor's own replace, in a regular expression only
+      becomes: regexp ? replace.replace(/\$([$&]|\d)/g, (_, what) => (what === '$' ? '$' : what === '&' ? m[0] : (m[Number(what)] ?? ''))) : replace,
+      before: text.slice(text.lastIndexOf('\n', from - 1) + 1, from), after: text.slice(to, end < 0 ? undefined : end),
+    }
+  })
+}
+
+/** LaTeX as others may see it: without comments, which can hold notes to oneself. A % that ends a line stays, since it eats the line break. */
+export const stripComments = (tex: string) =>
+  tex.replace(
+    // left as they are: code shown as it is written, and a % in a link
+    /\\begin\{(verbatim|lstlisting|minted|Verbatim)(\*?)\}[\s\S]*?\\end\{\1\2\}|\\(?:verb|lstinline)\*?([^A-Za-z\s*{[]).*?\3|\\(?:url|href|path)\s*\{[^{}]*\}|\\\\|\\%|\\begin\{comment\}[\s\S]*?\\end\{comment\}[ \t]*\n?|(^[ \t]*%.*\n?)|%.*/gm,
+    (all, _env, _star, _delimiter, line) => (line || all.startsWith('\\begin{comment}') ? '' : all.startsWith('%') ? '%' : all),
+  )

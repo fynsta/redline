@@ -6,7 +6,9 @@ import { Decoration, EditorView, hoverTooltip, keymap, showTooltip, type Command
 import { snippet } from '@codemirror/autocomplete'
 import { foldService } from '@codemirror/language'
 import { forceLinting, linter, type Diagnostic } from '@codemirror/lint'
-import { bibKeys, fileExists, inputPath, texUses, uncomment, type TexUse } from '../server/text.ts'
+import { checkBib, checkTex } from '../server/texcheck.ts'
+import { bibKeys, inputPath, texUses, uncomment, type TexUse } from '../server/text.ts'
+import { isTable, parseCells, alignTable, tableRows, toTabular } from './table.ts'
 import { known, namesStale, projectNames, texCompletions } from './complete.ts'
 
 /** Calls `rescan` for each paragraph an edit touched, out to the blank lines on either side: no argument or formula crosses one. */
@@ -111,51 +113,12 @@ export function recheck(view: EditorView) {
   forceLinting(view)
 }
 
-const warn = ({ from, to }: { from: number; to: number }, message: string): Diagnostic => ({ from, to, severity: 'warning', message, source: 'LaTeX' })
-/** Nothing is wrong with it, it is only not needed: shown faded, without a mark beside the line. */
-const unused = ({ from, to }: { from: number; to: number }, message: string): Diagnostic => ({ from, to, severity: 'hint', markClass: 'rl-unused', message, source: 'LaTeX' })
-
-/** What is wrong with the names in a .tex file: undefined, defined twice, of a file that is not there, or never used. */
-function checkTex(file: string, found: TexUse[]): Diagnostic[] {
-  const { names } = known
-  // what the open file defines and uses counts before it is saved
-  const mine = found.filter((use) => use.kind === 'label')
-  const others = names.labels.filter((label) => label.file !== file)
-  const labels = new Set([...others, ...mine].map((label) => label.name))
-  const refs = new Set([...names.refs, ...found.filter((use) => use.kind === 'ref').map((use) => use.name)])
-  const keys = new Set(names.keys.map((key) => key.name))
-  return found.flatMap((use) => {
-    const { kind, name } = use
-    if (kind === 'ref') return labels.has(name) ? [] : warn(use, `No \\label{${name}} in the project`)
-    // a project whose bibliography is outside it has no keys to check against
-    if (kind === 'cite') return name === '*' || !keys.size || keys.has(name) ? [] : warn(use, `No entry ${name} in the project's .bib files`)
-    if (kind !== 'label') return fileExists(use, names) ? [] : warn(use, `No file ${name} in the project`)
-    // two documents of one project may each have the label
-    const twin = names.document.includes(file) ? others.find((label) => label.name === name && names.document.includes(label.file)) : undefined
-    if (twin) return warn(use, `${name} is also a label in ${twin.file}:${twin.line}: a reference to it goes to only one of them`)
-    if (mine.filter((label) => label.name === name).length > 1) return warn(use, `${name} is a label twice in this file: a reference to it goes to only one of them`)
-    return refs.has(name) ? [] : unused(use, 'Nothing refers to this label')
-  })
-}
-
-/** Entries of a .bib file that are there twice or never cited. */
-function checkBib(file: string, text: string): Diagnostic[] {
-  const { cites, keys } = known.names
-  const mine = bibKeys(text)
-  return mine.flatMap((key) => {
-    const twin = keys.find((other) => other.name === key.name && other.file !== file)
-    if (twin) return warn(key, `${key.name} is also an entry in ${twin.file}:${twin.line}`)
-    if (mine.filter((other) => other.name === key.name).length > 1) return warn(key, `${key.name} is an entry twice in this file`)
-    // a .bib file on its own cites nothing: that says nothing about its entries
-    return !cites.length || cites.includes('*') || cites.includes(key.name) ? [] : unused(key, 'Nothing cites this entry')
-  })
-}
-
 const checks = (file: string) =>
   linter(async (view) => {
     await projectNames()
-    const names = !known.loaded ? [] : file.endsWith('.bib') ? checkBib(file, view.state.doc.toString()) : checkTex(file, view.state.field(uses))
-    return [...view.state.field(buildIssues), ...names]
+    const found = !known.loaded ? [] : file.endsWith('.bib') ? checkBib(file, view.state.doc.toString(), known.names) : checkTex(file, view.state.field(uses), known.names)
+    // what is only not needed is shown faded
+    return [...view.state.field(buildIssues), ...found.map((f): Diagnostic => ({ ...f, source: 'LaTeX', ...(f.severity === 'hint' && { markClass: 'rl-unused' }) }))]
   }, {
     delay: 500,
     // a build that finishes and a change in another file come without an edit here
@@ -298,6 +261,112 @@ const wrapIn = (command: string, onlySelection: boolean): Command => (view) => {
   return true
 }
 
+/** Every environment in `text` with where its two names are, inner ones before the ones around them. */
+export function environmentsIn(text: string) {
+  const open: { name: string; from: number; to: number }[] = []
+  const found: { name: string; begin: { from: number; to: number }; end: { from: number; to: number } }[] = []
+  for (const m of uncomment(text).matchAll(/\\(begin|end)\{([^{}]*)\}/g)) {
+    const to = m.index + m[0].length - 1
+    const place = { name: m[2], from: to - m[2].length, to }
+    if (m[1] === 'begin') { open.push(place); continue }
+    // one left open does not hide the ones around it
+    const at = open.findLastIndex((begin) => begin.name === m[2])
+    if (at < 0) continue
+    found.push({ name: m[2], begin: open[at], end: place })
+    open.length = at
+  }
+  return found
+}
+
+/** F2 in the name of an environment selects both of its names, so typing changes them together. */
+const renameEnvironment: Command = (view) => {
+  const { head } = view.state.selection.main
+  const env = environmentsIn(view.state.doc.toString()).find(({ begin, end }) => [begin, end].some((place) => head >= place.from && head <= place.to))
+  if (!env) return false
+  view.dispatch({ selection: EditorSelection.create([env.begin, env.end].map((place) => EditorSelection.range(place.from, place.to)), head <= env.begin.to ? 0 : 1) })
+  return true
+}
+
+/** Puts the selected lines in an environment, with a cursor in both of its names. */
+export const wrapInEnvironment: Command = (view) => {
+  const { state } = view
+  const { main } = state.selection
+  const from = state.doc.lineAt(main.from).from
+  // a selection that ends at the start of a line does not mean that line
+  const to = state.doc.lineAt(main.empty ? main.to : Math.max(main.from, main.to - 1)).to
+  const indent = /^\s*/.exec(state.sliceDoc(from, to))![0]
+  const inside = state.sliceDoc(from, to).split('\n').map((line) => (line.trim() ? `  ${line}` : line)).join('\n')
+  const begin = `${indent}\\begin{`
+  const end = `}\n${inside}\n${indent}\\end{`
+  view.dispatch({
+    changes: { from, to, insert: `${begin}${end}}` },
+    selection: EditorSelection.create([EditorSelection.cursor(from + begin.length), EditorSelection.cursor(from + begin.length + end.length)], 0),
+    scrollIntoView: true,
+  })
+  view.focus()
+  return true
+}
+
+const TABLES = /^(tabular[xy*]?|longtable|array|align(ed|at)?|eqnarray|cases|split|[pbBvV]?(small)?matrix)\*?$/
+/** The innermost table or aligned formula around `pos`: from after its \begin{...} line to before its \end. */
+const tableAt = (state: EditorState, pos: number) => {
+  const env = environmentsIn(state.doc.toString()).find(({ name, begin, end }) => TABLES.test(name) && pos >= begin.from && pos <= end.to)
+  return env && { from: Math.min(state.doc.lineAt(env.begin.to).to + 1, state.doc.length), to: state.doc.lineAt(env.end.from).from }
+}
+/** Lines up the & of the table or aligned formula the cursor is in; false when it is in none. */
+export const alignColumns: Command = (view) => {
+  const table = tableAt(view.state, view.state.selection.main.head)
+  if (!table || table.from >= table.to) return false
+  const text = view.state.sliceDoc(table.from, table.to)
+  const aligned = alignTable(text)
+  if (aligned !== text) view.dispatch({ changes: { ...table, insert: aligned } })
+  view.focus()
+  return true
+}
+
+/** Puts cells in place of the selection: as a tabular, or as rows where there is one around already. */
+function insertTable(view: EditorView, rows: string[][]) {
+  const { from, to } = view.state.selection.main
+  const insert = tableAt(view.state, from) ? tableRows(rows) : toTabular(rows)
+  view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true })
+  view.focus()
+}
+/** Makes a tabular of the selected CSV or tab-separated lines; false when they are none. */
+export const selectionToTable: Command = (view) => {
+  const { from, to } = view.state.selection.main
+  const rows = parseCells(view.state.sliceDoc(from, to))
+  if (!isTable(rows)) return false
+  insertTable(view, rows)
+  return true
+}
+/** Cells copied in a spreadsheet, and a .csv or .tsv file dropped on the text, come in as a tabular. */
+const tables = EditorView.domEventHandlers({
+  paste(event, view) {
+    // a spreadsheet, and only something like it, brings an HTML table along; plain text with tabs is pasted as it is
+    if (!/<table/i.test(event.clipboardData?.getData('text/html') ?? '')) return false
+    const text = event.clipboardData!.getData('text/plain')
+    const rows = text.includes('\t') ? parseCells(text) : []
+    if (!isTable(rows)) return false
+    insertTable(view, rows)
+    event.preventDefault()
+    return true
+  },
+  drop(event, view) {
+    const file = [...(event.dataTransfer?.files ?? [])].find((file) => /\.[ct]sv$/i.test(file.name))
+    if (!file) return false
+    const pos = view.state.doc.lineAt(view.posAtCoords({ x: event.clientX, y: event.clientY }, false)).to
+    file.text().then((text) => {
+      // Excel starts the file with a byte order mark
+      const rows = parseCells(text.replace(/^\uFEFF/, ''))
+      if (!isTable(rows)) return
+      view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) } })
+      insertTable(view, rows)
+    })
+    event.preventDefault()
+    return true
+  },
+})
+
 /** What the editor asks of the app around it for LaTeX. */
 export type TexActions = {
   /** Shows a file at a line. */
@@ -394,9 +463,10 @@ export const texSupport = (file: string, on: TexActions): Extension => [
   mathPreview,
   environments,
   renameKey(on.rename, false),
+  tables,
   images(on.image),
   // Cmd+B without a selection still shows or hides the file list
-  Prec.high(keymap.of([{ key: 'Mod-b', run: wrapIn('textbf', true) }, { key: 'Mod-i', run: wrapIn('emph', false) }])),
+  Prec.high(keymap.of([{ key: 'Mod-b', run: wrapIn('textbf', true) }, { key: 'Mod-i', run: wrapIn('emph', false) }, { key: 'F2', run: renameEnvironment }, { key: 'Mod-Shift-e', run: wrapInEnvironment }, { key: 'Mod-Shift-a', run: alignColumns }])),
 ]
 
 export const texLanguageData = { autocomplete: texCompletions, closeBrackets: { brackets: ['(', '[', '{', '$'] } }

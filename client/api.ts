@@ -11,6 +11,9 @@ export async function api(method: 'GET' | 'POST' | 'PUT', url: string, body?: un
   return data
 }
 
+/** Saves what the server has at `url` as a file. */
+export const download = (url: string, name: string) => Object.assign(document.createElement('a'), { href: url, download: name }).click()
+
 /** Key handler of a chat box: Enter sends, Shift+Enter breaks the line. */
 export const onEnter = (send: () => void) => (event: KeyboardEvent) => {
   // an IME confirms its text with Enter; Safari reports that one only as keyCode 229
@@ -35,3 +38,20 @@ export function listDir(paths: string[], dir = '') {
 }
 
 export type Act =<T>(work: () => Promise<T>) => Promise<T | undefined>
+
+export type Command = { name: string; keys?: string; run: () => void }
+
+/** The commands `query` finds: each of its words starts a word of the name, or is somewhere in it; the better matches first, else in the order given. */
+export function matching(commands: Command[], query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const score = ({ name }: Command) => {
+    const text = name.toLowerCase()
+    let sum = text.startsWith(words.join(' ')) ? 1 : 0
+    for (const word of words) {
+      if (!text.includes(word)) return -1
+      if (text.split(/[^\p{L}\p{N}]+/u).some((part) => part.startsWith(word))) sum += 2
+    }
+    return sum
+  }
+  return commands.map((command) => ({ command, score: score(command) })).filter((found) => found.score >= 0).sort((a, b) => b.score - a.score).map((found) => found.command)
+}

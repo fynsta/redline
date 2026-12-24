@@ -289,10 +289,12 @@ export function createPdfPane(container: HTMLElement, onClick: (page: number, x:
       if (holder && match.boxes[0]) container.scrollTop = holder.offsetTop + match.boxes[0].y * scale - container.clientHeight / 3
       return hit + 1
     },
-    /** Scrolls to a point (PDF points from the top left of `page`) and flashes a line there. */
-    goto(page: number, y: number) {
+    /** Scrolls to a point (PDF points from the top left of `page`) and flashes a line there; not at all with `onlyIfHidden` while it is in view. */
+    goto(page: number, y: number, onlyIfHidden = false) {
       const holder = container.querySelector<HTMLElement>(`[data-page="${page}"]`)
       if (!holder) return
+      const top = holder.offsetTop + y * scale - container.scrollTop
+      if (onlyIfHidden && top > 40 && top < container.clientHeight - 40) return
       container.scrollTop = holder.offsetTop + y * scale - container.clientHeight / 3
       const flash = document.createElement('div')
       flash.className = 'rl-flash'

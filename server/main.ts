@@ -74,6 +74,10 @@ const routes: Record<string, Handler> = {
   'GET /api/tex-root': () => ({ root: latex.texRoot() }),
   'GET /api/tex/names': () => texproject.names(),
   'GET /api/tex/outline': () => texproject.outline(),
+  'GET /api/tex/todos': () => texproject.todos(),
+  'POST /api/tex/check': () => texproject.check(),
+  'POST /api/tex/marked': ({ sha }) => texproject.markedPdf(sha),
+  'POST /api/tex/export': () => texproject.exportZip(),
   'POST /api/tex/rename': ({ kind, from, to }) => texproject.rename(kind, from, to),
   'POST /api/tex/image': ({ name, data }) => texproject.addImage(name, data),
   'POST /api/tex/cite': ({ doi, file }) => texproject.addCitation(doi, file),
@@ -84,6 +88,10 @@ const routes: Record<string, Handler> = {
   'POST /api/pdf-to-source': ({ page, x, y }) => latex.pdfToSource(page, x, y),
   'POST /api/source-to-pdf': ({ file, line }) => latex.sourceToPdf(file, line),
 
+  'POST /api/search': (query) => texproject.search(query),
+  'POST /api/replace': ({ query, places }) => texproject.replace(query, places),
+  'POST /api/replace/undo': () => texproject.undoReplace(),
+
   'GET /api/notebook': (_, q) => kernel.shown(q.get('path')!),
   // `cells`: indexes of the cells to run, all code cells without it
   'POST /api/notebook/run': ({ file, cells }) => kernel.run(file, cells),
@@ -92,6 +100,7 @@ const routes: Record<string, Handler> = {
   'GET /api/git/status': () => git.status(),
   // `prefix`: what turns a path of the diff into a project path
   'GET /api/git/diff': (_, q) => git.changes(q.get('from') ?? undefined).then((text) => ({ text, prefix: git.prefix() })),
+  'GET /api/git/commits': () => git.commits(),
   'GET /api/git/log': (_, q) => git.log(q.get('path')!),
   'GET /api/git/show': (_, q) => git.show(q.get('sha')!, q.get('path')!).then((text) => ({ text })),
   'GET /api/git/commitdiff': (_, q) => git.commitDiff(q.get('sha')!, q.get('path')!).then((text) => ({ text })),
@@ -140,6 +149,14 @@ async function handle(request: http.IncomingMessage, response: http.ServerRespon
     if (!pdf || !fs.existsSync(pdf)) { response.writeHead(404).end(); return }
     response.writeHead(200, { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' })
     fs.createReadStream(pdf).pipe(response)
+    return
+  }
+  if (url.pathname === '/api/made') {
+    // what an earlier request made for a download: the marked-up PDF or the export
+    const file = texproject.made.get(url.searchParams.get('what') as 'marked' | 'export')
+    if (!file || !fs.existsSync(file)) { response.writeHead(404).end(); return }
+    response.writeHead(200, { 'Content-Type': file.endsWith('.pdf') ? 'application/pdf' : 'application/zip', 'Cache-Control': 'no-store' })
+    fs.createReadStream(file).pipe(response)
     return
   }
   if (url.pathname === '/api/raw') {

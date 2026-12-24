@@ -124,6 +124,23 @@ export async function log(file: string) {
   })
 }
 
+/** The latest commits that touched the project. */
+export async function commits() {
+  const out = await tryGit(['log', '-n', String(LOG_COMMITS), '--format=%h%x09%ad%x09%an%x09%s', '--date=format:%Y-%m-%d %H:%M', '--', project.root])
+  return out.split('\n').filter(Boolean).map((line) => {
+    const [sha, date, author, ...subject] = line.split('\t')
+    return { sha, date, author, subject: subject.join('\t') }
+  })
+}
+
+/** Writes the project as it was in commit `sha` into the folder `to`. */
+export async function checkoutTo(sha: string, to: string) {
+  const tar = `${to}.tar`
+  fs.mkdirSync(to, { recursive: true })
+  await git(['archive', '--format=tar', '-o', tar, commitId(sha)], project.root)
+  await new Promise<void>((resolve, reject) => execFile('tar', ['-xf', tar, '-C', to], (error) => (error ? reject(error) : resolve())))
+}
+
 const commitId = (sha: string) => {
   if (!/^[0-9a-f]{4,40}$/.test(sha)) throw new Error('Not a commit id')
   return sha

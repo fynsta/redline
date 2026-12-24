@@ -25,7 +25,8 @@ let shownDir = ''
 const isRoot = perFile((file) => /^[^%\n]*\\documentclass/m.test(fs.readFileSync(abs(file), 'utf8')))
 /** The .tex file with \documentclass: the setting, else thesis.tex or main.tex, else the first found. */
 export function texRoot(): string | null {
-  if (state.settings.texRoot) return state.settings.texRoot
+  // one that has been deleted since would leave every build and what waits for it hanging
+  if (state.settings.texRoot && fs.existsSync(abs(state.settings.texRoot))) return state.settings.texRoot
   const roots = tree().filter((file) => file.endsWith('.tex') && isRoot(file))
   return roots.find((file) => /(^|\/)(thesis|main)\.tex$/.test(file)) ?? roots[0] ?? null
 }
@@ -55,10 +56,10 @@ export function setFocus(file: string) {
   if (state.settings.chapterOnly) scheduleBuild(false)
 }
 
-const run = (command: string, args: string[], cwd: string, timeout = 30000, env: Record<string, string> = {}) =>
-  new Promise<{ ok: boolean; out: string }>((resolve) =>
+export const run = (command: string, args: string[], cwd: string, timeout = 30000, env: Record<string, string> = {}) =>
+  new Promise<{ ok: boolean; out: string; stdout: string }>((resolve) =>
     // TeX breaks its output lines at 79 characters, which would cut errors, warnings and long paths
-    execFile(command, args, { cwd, timeout, maxBuffer: 64 << 20, env: { ...process.env, max_print_line: '10000', ...env } }, (error, stdout, stderr) => resolve({ ok: !error, out: stdout + stderr })),
+    execFile(command, args, { cwd, timeout, maxBuffer: 64 << 20, env: { ...process.env, max_print_line: '10000', ...env } }, (error, stdout, stderr) => resolve({ ok: !error, out: stdout + stderr, stdout })),
   )
 
 /** What a format is built from: the root's text before \begin{document}, and how the format is set up. */
@@ -134,6 +135,29 @@ export function wholePdf(): Promise<string | null> {
   const waiting = new Promise<string | null>((resolve) => wholeWaiters.push(resolve))
   scheduleBuild(false)
   return waiting
+}
+
+/** The whole document built as it is now: whether that worked, what its log warns of, and the project files it read. */
+export async function wholeBuild() {
+  const root = texRoot()
+  if (!root) throw new Error('The project has no LaTeX document')
+  const pdf = await wholePdf()
+  const cwd = path.dirname(abs(root))
+  const name = path.basename(root, '.tex')
+  // the preamble's own files are read into its format, not by the build
+  const records = [path.join(buildDir(), `${name}.fls`), path.join(buildDir(), 'preamble', `${name}.fls`)].filter((file) => fs.existsSync(file))
+  const read = new Set(records.flatMap((file) => inputsOf(file, cwd)).filter((file) => file.startsWith(project.root + path.sep) && fs.existsSync(file)))
+  return { root, pdf, warnings: logWarnings(path.join(buildDir(), `${name}.log`), cwd), files: [...read].sort() }
+}
+
+/** Builds `tex`, a file outside the project that stands for the root, in its own folder; null when no PDF comes out. */
+export async function buildAside(tex: string): Promise<string | null> {
+  const out = path.dirname(tex)
+  const cwd = path.dirname(abs(texRoot()!))
+  const hasRc = ['latexmkrc', '.latexmkrc'].some((name) => fs.existsSync(path.join(cwd, name)))
+  await run('latexmk', [...(hasRc ? [] : ['-pdf']), '-interaction=nonstopmode', `-outdir=${out}`, tex], cwd, BUILD_TIMEOUT_MS)
+  const pdf = tex.replace(/\.tex$/, '.pdf')
+  return fs.existsSync(pdf) ? pdf : null
 }
 
 /**
