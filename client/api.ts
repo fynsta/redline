@@ -1,6 +1,8 @@
 /** Saves the editor's unsaved text; awaited before every change sent to the server. */
 let flush: () => Promise<void> = async () => {}
 export const setFlush = (save: () => Promise<void>) => { flush = save }
+// the Mac app calls this before it quits or changes the project, so the last typing is not lost
+;(globalThis as any).redlineFlush = () => flush()
 
 export async function api(method: 'GET' | 'POST' | 'PUT', url: string, body?: unknown): Promise<any> {
   if (method !== 'GET' && url !== '/api/file') await flush()

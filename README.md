@@ -29,6 +29,8 @@ npm install && npm run build && npm link
 redline path/to/folder        # --port 4747, --no-open
 ```
 
+On a Mac, `npm run app` builds Redline.app into /Applications as well: it asks for a folder, reopens the last one and needs nothing started by hand. The app carries its own copy of Redline, so run `npm run app` again after an update. Building it needs Xcode's command line tools.
+
 Needs Node 24+ and the `claude` CLI signed in (`claude auth login`). For LaTeX: `latexmk` and `synctex`, and `latexdiff` for the PDF of what changed. To run notebook cells: `pip install jupyter-server ipykernel`. To cite from Zotero: Zotero 7 or later running, with *Allow other applications on this computer to communicate with Zotero* turned on in its Settings → Advanced.
 
 Claude only gets read-only tools; it never writes files itself. Threads are kept in `.redline/` inside your project, which is excluded from git.

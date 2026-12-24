@@ -10,7 +10,8 @@
   "scripts": {
     "build": "node build.js",
     "test": "node --test test/",
-    "start": "node build.js && node bin/redline.js"
+    "start": "node build.js && node bin/redline.js",
+    "app": "sh app/build.sh"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",
