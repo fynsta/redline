@@ -204,11 +204,13 @@ const mathPreview = StateField.define<Tooltip | null>({
   provide: (field) => showTooltip.from(field),
 })
 
-// what the spell checker skips: math, comments, commands, and the arguments that are names rather than words
+// what the spell checker skips: math, comments, commands, and the arguments that are names rather than words.
+// No pattern crosses a blank line, as TeX's math and arguments do not, so a paragraph can be scanned on its own.
+const INSIDE = String.raw`(?:(?!\n\s*\n)[\s\S])*?`
 const NO_SPELL = new RegExp(
   [
-    String.raw`\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}[\s\S]*?\\end\{\1\2\}`,
-    String.raw`\$\$[\s\S]*?\$\$`, String.raw`\$(?:\\.|[^$\\])*\$`, String.raw`\\\[[\s\S]*?\\\]`, String.raw`\\\([\s\S]*?\\\)`,
+    String.raw`\\begin\{(equation|align|gather|multline|eqnarray)(\*?)\}${INSIDE}\\end\{\1\2\}`,
+    String.raw`\$\$${INSIDE}\$\$`, String.raw`\$(?:\\.|(?!\n\s*\n)[^$\\])*\$`, String.raw`\\\[${INSIDE}\\\]`, String.raw`\\\(${INSIDE}\\\)`,
     String.raw`(?<!\\)%.*`,
     String.raw`\\(?:label|\w*ref|[cC]ref|\w*cite\w*|begin|end|usepackage|documentclass|input|include|includegraphics|bibliography\w*|url|href|(?:re)?newcommand|newenvironment|ref)\*?(?:\[[^\]]*\])*\{[^}]*\}`,
     String.raw`\\[A-Za-z@]+\*?`,
@@ -216,14 +218,31 @@ const NO_SPELL = new RegExp(
   'g',
 )
 const noSpell = Decoration.mark({ attributes: { spellcheck: 'false' } })
-const spelling = StateField.define<DecorationSet>({
-  create: (state) => skipSpelling(state),
-  update: (marks, transaction) => (transaction.docChanged ? skipSpelling(transaction.state) : marks),
+/** The marks for from..to, which starts at the start of a line. */
+const skipSpelling = (state: EditorState, from: number, to: number) =>
+  [...state.sliceDoc(from, to).matchAll(NO_SPELL)].filter((m) => m[0]).map((m) => noSpell.range(from + m.index, from + m.index + m[0].length))
+/** The paragraph around from..to, out to the blank lines on either side. */
+function paragraphAround(state: EditorState, from: number, to: number) {
+  let start = state.doc.lineAt(from)
+  let end = state.doc.lineAt(to)
+  while (start.number > 1 && start.text.trim()) start = state.doc.line(start.number - 1)
+  while (end.number < state.doc.lines && end.text.trim()) end = state.doc.line(end.number + 1)
+  return { from: start.from, to: end.to }
+}
+/** Marks what the spell checker skips; an edit rescans only the paragraphs it touches. */
+export const spelling = StateField.define<DecorationSet>({
+  create: (state) => Decoration.set(skipSpelling(state, 0, state.doc.length)),
+  update(marks, transaction) {
+    if (!transaction.docChanged) return marks
+    marks = marks.map(transaction.changes)
+    transaction.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+      const { from, to } = paragraphAround(transaction.state, fromB, toB)
+      marks = marks.update({ filterFrom: from, filterTo: to, filter: () => false, add: skipSpelling(transaction.state, from, to) })
+    })
+    return marks
+  },
   provide: (field) => EditorView.decorations.from(field),
 })
-function skipSpelling(state: EditorState) {
-  return Decoration.set([...state.doc.toString().matchAll(NO_SPELL)].filter((m) => m[0]).map((m) => noSpell.range(m.index, m.index + m[0].length)))
-}
 
 /** \begin{x} folds up to its own \end{x}. */
 const environments = foldService.of((state, lineStart) => {
