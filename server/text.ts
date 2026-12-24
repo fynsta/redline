@@ -413,11 +413,12 @@ export function fileExists(use: Pick<TexUse, 'kind' | 'name'>, names: Pick<TexNa
   return ['', ...names.graphicsPaths].some((path) => ['', '.pdf', '.png', '.jpg', '.jpeg', '.eps'].some((extension) => files.has(texPath(folder, path + name + extension).toLowerCase())))
 }
 
-// accents and letters, text styles, and the math found in titles; LaTeX runs what a .bib file says, so nothing else keeps its backslash
+// accents and letters, text styles, the math found in titles, and what Zotero writes for \ ~ ^ | < > { }; LaTeX runs what a .bib file says, so nothing else keeps its backslash
 const BIB_COMMANDS = new Set(`b c d H k r t u v i j l L o O aa AA ae AE oe OE ss textit textbf textsc textrm textsubscript textsuperscript emph
 mathrm mathbf mathit mathcal mathbb mathsf mathfrak text sqrt frac times cdot pm sim approx leq geq infty rightarrow to ell hbar prime circ
 alpha beta gamma delta epsilon varepsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi varphi chi psi omega
-Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega textendash textemdash textquoteright textquoteleft`.split(/\s+/))
+Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega textendash textemdash textquoteright textquoteleft
+textbackslash textasciitilde textasciicircum textbar textless textgreater vphantom`.split(/\s+/))
 /** The .bib entry a DOI's registry sent, one field a line, under a key that is not in `taken`; null when it is no entry. */
 export function tidyBib(entry: string, taken: string[]) {
   const m = /^\s*@(\w+)\s*\{\s*([^,\s]+)\s*,([\s\S]*)\}\s*$/.exec(entry)
@@ -428,7 +429,12 @@ export function tidyBib(entry: string, taken: string[]) {
   // strings put together with # could make a command out of harmless halves
   if (depth !== 1 || /["}]\s*#|#\s*["{]/.test(m[3])) return null
   // ^^5c is a backslash to TeX
-  const body = m[3].replace(/\^{2,}/g, '^').replace(/\\([A-Za-z]+|[^A-Za-z])/g, (command, name) => (/[A-Za-z]/.test(name) && !BIB_COMMANDS.has(name) ? name : command))
+  let body = m[3].replace(/\^{2,}/g, '^')
+  // again until nothing changes: \i\nput is \input once \nput has lost its backslash
+  for (let before = ''; before !== body; ) {
+    before = body
+    body = body.replace(/\\([A-Za-z]+|[^A-Za-z])/g, (command, name) => (/[A-Za-z]/.test(name) && !BIB_COMMANDS.has(name) ? name : command))
+  }
   const base = m[2].replace(/[^\w:.-]/g, '') || 'entry'
   let key = base
   for (let n = 2; taken.includes(key); n++) key = `${base}-${n}`

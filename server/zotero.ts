@@ -1,5 +1,5 @@
 // Zotero: the library of the Zotero app on this machine, read through its local API, and entries of it copied into the project's bibliography.
-import { bibKeys, scanTex } from './text.ts'
+import { bibKeys, braced, scanTex, tidyBib } from './text.ts'
 import { addEntry } from './texproject.ts'
 
 const FRESH_MS = 30_000
@@ -12,15 +12,27 @@ let hint = ''
 let fetched = 0
 let fetching: Promise<void> = Promise.resolve()
 
+/** A .bib entry without a field, however often it has it; the value's braces are counted, so one over several lines goes whole. */
+function without(entry: string, field: string): string {
+  const m = new RegExp(`,\\s*${field} = (?=\\{)`).exec(entry)
+  const value = m ? braced(entry, m.index + m[0].length) : null
+  return m && value != null ? without(entry.slice(0, m.index) + entry.slice(m.index + m[0].length + value.length + 2), field) : entry
+}
+
 async function read() {
   // REDLINE_ZOTERO: a stand-in for the app, as REDLINE_CLAUDE is one for the CLI
   const response = await fetch(`${process.env.REDLINE_ZOTERO ?? 'http://127.0.0.1:23119'}/api/users/0/items?format=bibtex`, { signal: AbortSignal.timeout(60_000) }).catch(() => null)
   const bib = response?.ok ? await response.text() : ''
   const { keys } = scanTex('zotero.bib', bib)
-  entries = bibKeys(bib).map(({ at }, i) => {
+  const taken: string[] = []
+  entries = bibKeys(bib).flatMap(({ at }, i) => {
     const next = bib.indexOf('\n@', at)
-    // without the paths of attached files: they are this machine's, and the project's .bib goes to other people
-    return { key: keys[i].name, info: keys[i].info, text: bib.slice(at, next < 0 ? undefined : next).trim().replace(/,\n\s*file = \{.*\}(?=,?\n)/g, '') + '\n' }
+    // Without the paths of attached files and the user's notes: the project's .bib goes to other people. And through the
+    // check an entry from doi.org gets: Zotero holds what web pages say of themselves, and writes a url or doi as it came
+    const tidy = tidyBib(['file', 'annote'].reduce(without, bib.slice(at, next < 0 ? undefined : next)), taken)
+    if (!tidy) return []
+    taken.push(tidy.key)
+    return [{ key: tidy.key, info: keys[i].info, text: tidy.text }]
   })
   hint = !response || response.ok ? '' : response.status === 403 ? SETTING : `Zotero answered ${response.status}`
   // asked again at once after a failure: Zotero may have been started or set up since

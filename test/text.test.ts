@@ -273,6 +273,8 @@ test('tidyBib: what the registry sends cannot run commands or bring other entrie
   const title = (value: string) => /title=\{(.*)\}\n/.exec(tidyBib(`@article{k, title={${value}}}`, [])?.text ?? '')?.[1]
   assert.equal(title(String.raw`M{\"u}ller \& {\O}rsted: \textit{E. coli} and $\alpha^2$`), String.raw`M{\"u}ller \& {\O}rsted: \textit{E. coli} and $\alpha^2$`)
   assert.equal(title(String.raw`\input{/etc/passwd} \\write18{x} ^^5cinput{x}`), String.raw`input{/etc/passwd} \\write18{x} ^5cinput{x}`)
+  // halves that make a command only once the backslash between them is gone, however often that happens
+  assert.equal(title(String.raw`\i\nput{/etc/passwd} \o\penout \i\i\nput{x}`), String.raw`input{/etc/passwd} openout iinput{x}`)
   for (const entry of [
     '@article{a, title={x}}\n@preamble{"\\input{x}"}',
     '@preamble{a, "x"}',
